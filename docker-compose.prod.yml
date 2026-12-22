@@ -26,6 +26,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: health-steward-db
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-health_steward}
       POSTGRES_USER: ${POSTGRES_USER:-health}
@@ -45,6 +46,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: health-steward-backend
+    restart: unless-stopped
     env_file: backend/.env
     environment:
       # Production: no hot-reload watcher. `--reload` and the
@@ -62,9 +64,11 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      # Persistent user data (reports/uploads). Source is NOT bind-mounted in
-      # production — the image's built-in code is used.
+      # Persistent user data (reports/uploads) and writable .env so Web UI
+      # settings updates survive container restarts/rebuilds.
       - ${USERDATA_HOST_DIR:-./userdata}:/app/userdata
+      - ./uploads:/app/uploads
+      - ./backend/.env:/app/.env
     depends_on:
       postgres:
         condition: service_healthy
@@ -76,6 +80,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: health-steward-frontend
+    restart: unless-stopped
     ports:
       - "5173:5173"
     environment:

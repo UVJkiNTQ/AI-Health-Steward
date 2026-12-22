@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { BASE_URL, reportsApi, type ReportRecord } from '@/lib/api'
 import { useMemberStore } from '@/stores/memberStore'
 import ReportConfirmModal from '@/components/ReportConfirmModal'
+import RedactionModal from '@/components/RedactionModal'
 
 const STATUS_LABELS: Record<string, { text: string; color: string }> = {
   uploaded: { text: '已上传', color: 'bg-slate-100 text-slate-500' },
@@ -34,8 +35,9 @@ function formatDate(iso: string): string {
 export default function Reports() {
   const { currentMemberId, members } = useMemberStore()
  const queryClient = useQueryClient()
- const [selectedReport, setSelectedReport] = useState<ReportRecord | null>(null)
+  const [selectedReport, setSelectedReport] = useState<ReportRecord | null>(null)
   const [previewImage, setPreviewImage] = useState<string | null>(null)
+  const [pendingRedactFile, setPendingRedactFile] = useState<File | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const currentMember = members.find((m) => m.id === currentMemberId)
@@ -52,8 +54,8 @@ export default function Reports() {
   })
 
   const uploadMutation = useMutation({
-    mutationFn: ({ memberId, file }: { memberId: number; file: File }) =>
-      reportsApi.upload(memberId, file, 'report_page'),
+    mutationFn: ({ memberId, file, redactedFiles }: { memberId: number; file: File; redactedFiles?: File[] }) =>
+      reportsApi.upload(memberId, file, 'report_page', redactedFiles),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['reports', currentMemberId] })
     },
@@ -85,8 +87,9 @@ export default function Reports() {
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
+    e.target.value = ''
     if (!f || !currentMemberId) return
-    uploadMutation.mutate({ memberId: Number(currentMemberId), file: f })
+    setPendingRedactFile(f)
   }
 
   if (!currentMemberId) {
@@ -264,6 +267,24 @@ export default function Reports() {
         <ReportConfirmModal
           report={selectedReport}
           onClose={() => setSelectedReport(null)}
+        />
+      )}
+
+      {/* Redaction modal before upload */}
+      {pendingRedactFile && (
+        <RedactionModal
+          file={pendingRedactFile}
+          onCancel={() => setPendingRedactFile(null)}
+          onConfirm={(originalFile, redactedFiles) => {
+            setPendingRedactFile(null)
+            if (currentMemberId) {
+              uploadMutation.mutate({
+                memberId: Number(currentMemberId),
+                file: originalFile,
+                redactedFiles,
+              })
+            }
+          }}
         />
       )}
 

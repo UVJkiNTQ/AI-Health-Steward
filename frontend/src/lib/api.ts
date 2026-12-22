@@ -126,10 +126,18 @@ export const chatApi = {
     return { messages: data.messages ?? [], has_more: data.has_more ?? false }
   },
 
-  send: async (memberId: number, message: string, file?: File): Promise<ChatResponse> => {
+  send: async (
+    memberId: number,
+    message: string,
+    file?: File,
+    redactedFiles?: File[],
+  ): Promise<ChatResponse> => {
     const formData = new FormData()
     formData.append('message', message)
     if (file) formData.append('file', file)
+    if (redactedFiles && redactedFiles.length > 0) {
+      redactedFiles.forEach((rf) => formData.append('redacted_files', rf))
+    }
     const res = await fetch(`${BASE_URL}/members/${memberId}/chat`, {
       method: 'POST',
       body: formData,
@@ -145,10 +153,14 @@ export const chatApi = {
     memberId: number,
     message: string,
     file?: File,
+    redactedFiles?: File[],
   ): AsyncGenerator<{ type: 'delta' | 'report' | 'error' | 'intent' | 'risk'; data: string }> {
     const formData = new FormData()
     formData.append('message', message)
     if (file) formData.append('file', file)
+    if (redactedFiles && redactedFiles.length > 0) {
+      redactedFiles.forEach((rf) => formData.append('redacted_files', rf))
+    }
     const res = await fetch(`${BASE_URL}/members/${memberId}/chat/stream`, {
       method: 'POST',
       body: formData,
@@ -428,9 +440,17 @@ export const reportsApi = {
   get: (memberId: number, reportId: number) =>
     request<ReportRecord>(`/members/${memberId}/reports/${reportId}`),
 
-  upload: async (memberId: number, file: File, source: string = 'report_page'): Promise<ReportRecord> => {
+  upload: async (
+    memberId: number,
+    file: File,
+    source: string = 'report_page',
+    redactedFiles?: File[],
+  ): Promise<ReportRecord> => {
     const formData = new FormData()
     formData.append('file', file)
+    if (redactedFiles && redactedFiles.length > 0) {
+      redactedFiles.forEach((rf) => formData.append('redacted_files', rf))
+    }
     const params = new URLSearchParams({ source })
     const res = await fetch(`${BASE_URL}/members/${memberId}/reports/upload?${params}`, {
       method: 'POST',

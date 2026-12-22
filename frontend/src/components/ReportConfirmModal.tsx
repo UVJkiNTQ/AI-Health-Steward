@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { reportsApi, type ReportRecord } from '@/lib/api'
 import { useMemberStore } from '@/stores/memberStore'
+import RedactionModal from '@/components/RedactionModal'
 
 const METRIC_LABELS: Record<string, string> = {
   systolic_blood_pressure: '收缩压',
@@ -35,6 +36,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
 
   // If report is provided, use its extraction; otherwise upload mode
   const [currentReport, setCurrentReport] = useState<ReportRecord | null>(report || null)
+  const [pendingRedactFile, setPendingRedactFile] = useState<File | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   // Selection state
@@ -57,8 +59,8 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
   }, [currentReport?.id])
 
   const uploadMutation = useMutation({
-    mutationFn: ({ memberId, file }: { memberId: number; file: File }) =>
-      reportsApi.upload(memberId, file, uploadSource),
+    mutationFn: ({ memberId, file, redactedFiles }: { memberId: number; file: File; redactedFiles?: File[] }) =>
+      reportsApi.upload(memberId, file, uploadSource, redactedFiles),
     onSuccess: (data) => {
       setCurrentReport(data)
       setError(null)
@@ -90,6 +92,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
+    e.target.value = ''
     if (!f || !currentMemberId) return
     const validTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
     if (!validTypes.includes(f.type)) {
@@ -97,7 +100,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
       return
     }
     setError(null)
-    uploadMutation.mutate({ memberId: Number(currentMemberId), file: f })
+    setPendingRedactFile(f)
   }
 
   const toggle = (set: Set<number>, idx: number, setter: (s: Set<number>) => void) => {
@@ -303,6 +306,22 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
           </div>
         )}
       </div>
+      {pendingRedactFile && (
+        <RedactionModal
+          file={pendingRedactFile}
+          onCancel={() => setPendingRedactFile(null)}
+          onConfirm={(originalFile, redactedFiles) => {
+            setPendingRedactFile(null)
+            if (currentMemberId) {
+              uploadMutation.mutate({
+                memberId: Number(currentMemberId),
+                file: originalFile,
+                redactedFiles,
+              })
+            }
+          }}
+        />
+      )}
     </div>
   )
 }

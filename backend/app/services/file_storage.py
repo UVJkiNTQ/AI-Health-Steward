@@ -69,6 +69,57 @@ def build_legacy_path(record_id: int, ext: str) -> Path:
     return get_userdata_dir() / f"{record_id}{ext}"
 
 
+def get_redacted_dir(record_id: int) -> Path:
+    """Directory storing redacted (de-identified) page images sent to LLMs."""
+    return Path(settings.UPLOAD_DIR) / "redacted" / str(record_id)
+
+
+def save_redacted_pages(record_id: int, pages: list[tuple[bytes, str]]) -> list[Path]:
+    """Persist compressed JPEG redacted pages for a report, replacing prior ones."""
+    import shutil
+
+    from app.services.image_utils import _compress_image_bytes
+
+    redacted_dir = get_redacted_dir(record_id)
+    if redacted_dir.exists():
+        shutil.rmtree(redacted_dir, ignore_errors=True)
+    redacted_dir.mkdir(parents=True, exist_ok=True)
+
+    saved: list[Path] = []
+    for idx, (raw, mime) in enumerate(pages, start=1):
+        compressed = _compress_image_bytes(raw, mime)
+        page_path = redacted_dir / f"page_{idx:03d}.jpg"
+        page_path.write_bytes(compressed)
+        saved.append(page_path)
+    return saved
+
+
+def load_redacted_data_urls(record_id: int) -> list[str] | None:
+    """Load saved redacted JPEG pages as data URLs, or None if none exist."""
+    import base64
+
+    redacted_dir = get_redacted_dir(record_id)
+    if not redacted_dir.is_dir():
+        return None
+    page_paths = sorted(redacted_dir.glob("page_*.jpg"))
+    if not page_paths:
+        return None
+    data_urls: list[str] = []
+    for page_path in page_paths:
+        b64 = base64.b64encode(page_path.read_bytes()).decode("utf-8")
+        data_urls.append(f"data:image/jpeg;base64,{b64}")
+    return data_urls
+
+
+def delete_redacted_pages(record_id: int) -> None:
+    """Remove saved redacted page images for a report record if present."""
+    import shutil
+
+    redacted_dir = get_redacted_dir(record_id)
+    if redacted_dir.exists():
+        shutil.rmtree(redacted_dir, ignore_errors=True)
+
+
 def build_summary_path(
     member_name: str,
     period: str,

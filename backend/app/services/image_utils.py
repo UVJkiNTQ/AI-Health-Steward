@@ -123,6 +123,23 @@ async def prepare_for_multimodal_async(raw: bytes, mime: str) -> list[str]:
     return await asyncio.to_thread(prepare_for_multimodal, raw, mime)
 
 
+def _images_to_data_urls(pages: list[tuple[bytes, str]]) -> list[str]:
+    """Compress already-rendered image pages and encode them as JPEG data URLs."""
+    data_urls: list[str] = []
+    for raw, mime in pages:
+        compressed = _compress_image_bytes(raw, mime)
+        b64 = base64.b64encode(compressed).decode("utf-8")
+        data_urls.append(f"data:image/jpeg;base64,{b64}")
+    return data_urls
+
+
+async def images_to_data_urls_async(pages: list[tuple[bytes, str]]) -> list[str]:
+    """Async wrapper for compressing pre-rendered (redacted) image pages."""
+    import asyncio
+
+    return await asyncio.to_thread(_images_to_data_urls, pages)
+
+
 # 多模态 API 单轮图片数上限(实测确定 = 4)。
 # 多页 PDF 会每页转一张图, 一次发送过多会触发 code 10043 "image count in one round exceeds limit"。
 # 实测: 4 张成功, 5 张失败 -> 上限为 4。

@@ -28,7 +28,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/members", tags=["reports"])
 
 MAX_FILE_SIZE = 20 * 1024 * 1024
+MAX_TOTAL_REDACTED_SIZE = 50 * 1024 * 1024
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp", "application/pdf"}
+ALLOWED_REDACTED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 UPLOAD_DIR = Path(settings.UPLOAD_DIR)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -69,8 +71,8 @@ def _oversize_error() -> HTTPException:
     return HTTPException(status_code=413, detail="文件过大，请上传 20MB 以内的文件")
 
 
-def _read_upload_capped(file: UploadFile) -> bytes:
-    """Read an upload without ever buffering more than MAX_FILE_SIZE in memory.
+def _read_upload_capped(file: UploadFile, max_size: int = MAX_FILE_SIZE) -> bytes:
+    """Read an upload without ever buffering more than max_size in memory.
 
     Starlette spools the body to a temp file, but ``.read()`` with no argument
     still pulls the whole payload into RAM — so a multi-GB upload could exhaust
@@ -78,7 +80,7 @@ def _read_upload_capped(file: UploadFile) -> bytes:
     as the limit is crossed.
     """
     declared = getattr(file, "size", None)
-    if declared is not None and declared > MAX_FILE_SIZE:
+    if declared is not None and declared > max_size:
         raise _oversize_error()
     chunks: list[bytes] = []
     total = 0
@@ -87,10 +89,30 @@ def _read_upload_capped(file: UploadFile) -> bytes:
         if not chunk:
             break
         total += len(chunk)
-        if total > MAX_FILE_SIZE:
+        if total > max_size:
             raise _oversize_error()
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _read_redacted_uploads(redacted_files: list[UploadFile]) -> list[tuple[bytes, str]]:
+    """Validate and read client-redacted page images (JPEG/PNG/WebP only)."""
+    pages: list[tuple[bytes, str]] = []
+    total_size = 0
+    for rf in redacted_files:
+        mime = rf.content_type or "application/octet-stream"
+        if mime not in ALLOWED_REDACTED_TYPES:
+            raise HTTPException(
+                status_code=415,
+                detail=f"脱敏图片类型不支持: {mime}，仅支持 JPG/PNG/WebP",
+            )
+        remaining = MAX_TOTAL_REDACTED_SIZE - total_size
+        if remaining <= 0:
+            raise HTTPException(status_code=413, detail="脱敏图片总大小超过 50MB 限制")
+        data = _read_upload_capped(rf, max_size=min(MAX_FILE_SIZE, remaining))
+        total_size += len(data)
+        pages.append((data, mime))
+    return pages
 
 
 def _resolve_file_path(record: ReportRecord) -> Path:
@@ -305,10 +327,16 @@ async def upload_report(
     member_id: int,
     source: str = "report_page",
     file: UploadFile = File(...),
+    redacted_files: list[UploadFile] = File(default=[]),
     model_router: ModelRouter = Depends(get_model_router),
     db: AsyncSession = Depends(get_db),
 ) -> ReportRecordResponse:
-    """Upload a report file, create record, run AI extraction, return result."""
+    """Upload a report file, create record, run AI extraction, return result.
+
+    When ``redacted_files`` are provided, the original ``file`` is stored only
+    on local disk for archival/preview while ONLY the redacted images are sent
+    to the multimodal LLM (including on subsequent retry calls).
+    """
     await _ensure_member(db, member_id)
 
     # Cheap validations first: type before reading any bytes into memory.
@@ -317,6 +345,7 @@ async def upload_report(
         raise HTTPException(status_code=415, detail=f"不支持的文件类型: {mime}，仅支持 JPG/PNG/WebP/PDF")
     content = _read_upload_capped(file)
     size = len(content)
+    redacted_pages = _read_redacted_uploads(redacted_files) if redacted_files else []
 
     # Create report record first to get id
     record = ReportRecord(
@@ -332,12 +361,16 @@ async def upload_report(
     # P0-2: commit immediately so the extracting record is visible in DB.
     await db.commit()
 
-    # Save file to disk using record.id
+    # Save original file to disk using record.id
     ext = EXT_MAP.get(mime, ".bin")
     file_path = UPLOAD_DIR / f"{record.id}{ext}"
     file_path.write_bytes(content)
 
-    # Build data_url for AI extraction
+    # Build data_urls for AI extraction — never send the unredacted original
+    # when redacted pages were supplied.
+    import asyncio
+
+    from app.services.file_storage import load_redacted_data_urls, save_redacted_pages
     from app.services.image_utils import (
         MAX_IMAGES_PER_ROUND,
         chunk_data_urls,
@@ -345,8 +378,12 @@ async def upload_report(
         parse_model_json,
         prepare_for_multimodal_async,
     )
-    # P0-1: use async version to avoid blocking the event loop.
-    data_urls = await prepare_for_multimodal_async(content, mime)
+    if redacted_pages:
+        await asyncio.to_thread(save_redacted_pages, record.id, redacted_pages)
+        data_urls = await asyncio.to_thread(load_redacted_data_urls, record.id) or []
+    else:
+        # P0-1: use async version to avoid blocking the event loop.
+        data_urls = await prepare_for_multimodal_async(content, mime)
 
     # Run extraction
     provider = model_router.get_multimodal_provider()
@@ -813,6 +850,8 @@ async def delete_report(
     record = r.scalars().first()
     if not record:
         raise HTTPException(status_code=404, detail="报告不存在")
+    from app.services.file_storage import delete_redacted_pages
+    delete_redacted_pages(record.id)
     await db.delete(record)
     await db.commit()
     return {"ok": True}
@@ -841,21 +880,30 @@ async def retry_extraction(
     if record.status not in ("rejected", "cancelled", "uploaded", "extracting"):
         raise HTTPException(status_code=400, detail=f"当前状态 {record.status} 不可重试")
 
-    try:
-        file_path = _resolve_file_path(record)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="原始文件未找到")
-    content = file_path.read_bytes()
-    b64 = base64.b64encode(content).decode("utf-8")
-    data_url = f"data:{record.file_type};base64,{b64}"
+    import asyncio
+
+    from app.services.file_storage import load_redacted_data_urls
+    from app.services.image_utils import prepare_for_multimodal_async
+
+    # Prefer saved redacted pages so retries never leak the unredacted original.
+    redacted_urls = await asyncio.to_thread(load_redacted_data_urls, record.id)
+    if redacted_urls:
+        content = None
+        data_urls = redacted_urls
+    else:
+        try:
+            file_path = _resolve_file_path(record)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="原始文件未找到")
+        content = file_path.read_bytes()
 
     record.status = "extracting"
     record.extraction = None
     await db.flush()
     await db.commit()  # P0-2: commit before long extraction
 
-    from app.services.image_utils import prepare_for_multimodal_async
-    data_urls = await prepare_for_multimodal_async(content, record.file_type)
+    if content is not None:
+        data_urls = await prepare_for_multimodal_async(content, record.file_type)
 
     provider = model_router.get_multimodal_provider()
     members_result = await db.execute(

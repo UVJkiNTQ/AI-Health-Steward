@@ -46,6 +46,7 @@ async def _compress_memory_in_background(member_id: int, router: ModelRouter) ->
         logger.exception("Background memory compaction failed for member %s", member_id)
 
 MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20MB
+MAX_TOTAL_REDACTED_SIZE = 50 * 1024 * 1024  # 50MB
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 ALLOWED_PDF_TYPE = "application/pdf"
 
@@ -105,6 +106,35 @@ def _file_to_data_url(file: UploadFile) -> str:
         status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
         detail=f"不支持的文件类型: {mime}，仅支持 JPG/PNG/WebP/PDF",
     )
+
+
+def _read_redacted_uploads(redacted_files: list[UploadFile]) -> list[tuple[bytes, str]] | None:
+    """Validate and read optional client-redacted image pages."""
+    if not redacted_files:
+        return None
+    pages: list[tuple[bytes, str]] = []
+    total_size = 0
+    for rf in redacted_files:
+        mime = rf.content_type or "application/octet-stream"
+        if mime not in ALLOWED_IMAGE_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail=f"脱敏图片类型不支持: {mime}，仅支持 JPG/PNG/WebP",
+            )
+        content = rf.file.read(MAX_IMAGE_SIZE + 1)
+        if len(content) > MAX_IMAGE_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="脱敏图片过大，请上传 20MB 以内的图片",
+            )
+        total_size += len(content)
+        if total_size > MAX_TOTAL_REDACTED_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="脱敏图片总大小超过 50MB 限制",
+            )
+        pages.append((content, mime))
+    return pages
 
 
 async def _ensure_member(db: AsyncSession, member_id: int) -> None:
@@ -171,6 +201,7 @@ async def chat(
     member_id: int,
     message: str = Form(...),
     file: UploadFile | None = File(None),
+    redacted_files: list[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
     model_router: ModelRouter = Depends(get_model_router),
     _: None = Depends(rate_limited()),
@@ -181,6 +212,7 @@ async def chat(
     image_data_url = None
     if file:
         image_data_url = _file_to_data_url(file)
+    redacted_pages = _read_redacted_uploads(redacted_files)
 
     # 指标提取完全交由工具调用 extract_and_save 完成，避免重复调用模型（P0-1）
     service = ConsultationService(
@@ -193,6 +225,7 @@ async def chat(
             member_id=member_id,
             user_message=message,
             image_data_url=image_data_url,
+            redacted_pages=redacted_pages,
         )
     except ProviderNotConfiguredError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -214,6 +247,7 @@ async def chat_stream(
     member_id: int,
     message: str = Form(...),
     file: UploadFile | None = File(None),
+    redacted_files: list[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
     model_router: ModelRouter = Depends(get_model_router),
     _: None = Depends(rate_limited()),
@@ -229,6 +263,7 @@ async def chat_stream(
     image_data_url = None
     if file:
         image_data_url = _file_to_data_url(file)
+    redacted_pages = _read_redacted_uploads(redacted_files)
 
     # 指标提取完全交由工具调用 extract_and_save 完成，避免重复调用模型（P0-1）
     service = ConsultationService(
@@ -243,6 +278,7 @@ async def chat_stream(
                 member_id=member_id,
                 user_message=message,
                 image_data_url=image_data_url,
+                redacted_pages=redacted_pages,
             ):
                 payload = json.dumps({event_type: data}, ensure_ascii=False)
                 yield f"data: {payload}\n\n"
@@ -290,7 +326,13 @@ def _cleanup_async_tasks() -> None:
         _async_chat_tasks.pop(tid, None)
 
 
-async def _run_async_chat(task_id: str, member_id: int, message: str, image_data_url: str | None) -> None:
+async def _run_async_chat(
+    task_id: str,
+    member_id: int,
+    message: str,
+    image_data_url: str | None,
+    redacted_pages: list[tuple[bytes, str]] | None = None,
+) -> None:
     """Background task that runs the consultation and stores the result."""
     try:
         async with async_session_factory() as db:
@@ -307,6 +349,7 @@ async def _run_async_chat(task_id: str, member_id: int, message: str, image_data
                 member_id=member_id,
                 user_message=message,
                 image_data_url=image_data_url,
+                redacted_pages=redacted_pages,
             ):
                 if event_type == "delta":
                     reply_parts.append(data)
@@ -350,6 +393,7 @@ async def chat_async(
     member_id: int,
     message: str = Form(...),
     file: UploadFile | None = File(None),
+    redacted_files: list[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
     model_router: ModelRouter = Depends(get_model_router),
     _: None = Depends(rate_limited()),
@@ -360,6 +404,7 @@ async def chat_async(
     image_data_url = None
     if file:
         image_data_url = _file_to_data_url(file)
+    redacted_pages = _read_redacted_uploads(redacted_files)
 
     _cleanup_async_tasks()
     task_id = str(uuid.uuid4())
@@ -372,7 +417,7 @@ async def chat_async(
     }
 
     task = asyncio.create_task(
-        _run_async_chat(task_id, member_id, message, image_data_url)
+        _run_async_chat(task_id, member_id, message, image_data_url, redacted_pages)
     )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)

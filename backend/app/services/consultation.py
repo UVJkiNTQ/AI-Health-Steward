@@ -184,6 +184,7 @@ class ConsultationService:
         conversation_history: list[Message] | None,
         image_data_url: str | None,
         source: str,
+        redacted_pages: list[tuple[bytes, str]] | None = None,
     ) -> tuple[list[Message], list[dict[str, Any]], ModelProvider]:
         """Common setup for chat() and chat_stream().
 
@@ -197,7 +198,9 @@ class ConsultationService:
         await self._save_message(member_id, "user", user_message, source)
 
         if image_data_url is not None:
-            report_data = await self._create_report_record(member_id, image_data_url)
+            report_data = await self._create_report_record(
+                member_id, image_data_url, redacted_pages=redacted_pages
+            )
             extracted_text = report_data.get("extraction_json", "")
             logger.info("Image extraction done, length=%d", len(extracted_text))
             system_prompt += (
@@ -217,9 +220,11 @@ class ConsultationService:
         conversation_history: list[Message] | None = None,
         image_data_url: str | None = None,
         source: str = "webui",
+        redacted_pages: list[tuple[bytes, str]] | None = None,
     ) -> tuple[str, list[dict[str, Any]], str]:
         messages, tool_defs, provider = await self._prepare_turn(
-            member_id, user_message, conversation_history, image_data_url, source
+            member_id, user_message, conversation_history, image_data_url, source,
+            redacted_pages=redacted_pages,
         )
 
         tool_call_records: list[dict[str, Any]] = []
@@ -270,6 +275,7 @@ class ConsultationService:
         conversation_history: list[Message] | None = None,
         image_data_url: str | None = None,
         source: str = "webui",
+        redacted_pages: list[tuple[bytes, str]] | None = None,
     ) -> AsyncIterator[tuple[str, str | None]]:
         """Yield (event_type, data) tuples.
 
@@ -283,7 +289,9 @@ class ConsultationService:
 
         report_data: dict | None = None
         if image_data_url is not None:
-            report_data = await self._create_report_record(member_id, image_data_url)
+            report_data = await self._create_report_record(
+                member_id, image_data_url, redacted_pages=redacted_pages
+            )
             extracted_text = report_data.get("extraction_json", "")
             logger.info("Image extraction done, length=%d, starting text chat stream", len(extracted_text))
             system_prompt += (
@@ -432,11 +440,20 @@ class ConsultationService:
         except Exception:  # noqa: BLE001
             logger.exception("Post-turn memory compaction raised for member %s", member_id)
 
-    async def _create_report_record(self, member_id: int, image_data_url: str) -> dict:
+    async def _create_report_record(
+        self,
+        member_id: int,
+        image_data_url: str,
+        redacted_pages: list[tuple[bytes, str]] | None = None,
+    ) -> dict:
         """Create a ReportRecord, run multimodal extraction, persist, and return dict.
 
         Orchestrates: parse → save record → build prompt → extract → persist.
+        When ``redacted_pages`` are supplied, the original file is saved locally
+        only while ONLY the redacted images are sent to the multimodal LLM.
         """
+        import asyncio
+
         mime, file_content = self._parse_data_url(image_data_url)
         file_size = len(file_content)
         ext_map = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "application/pdf": ".pdf"}
@@ -456,9 +473,18 @@ class ConsultationService:
         await self.db.commit()  # P0-2: commit before long extraction
 
         self._save_upload_file(record.id, ext, file_content)
+        prebuilt_data_urls: list[str] | None = None
+        if redacted_pages:
+            from app.services.file_storage import load_redacted_data_urls, save_redacted_pages
+
+            await asyncio.to_thread(save_redacted_pages, record.id, redacted_pages)
+            prebuilt_data_urls = await asyncio.to_thread(load_redacted_data_urls, record.id) or []
+
         prompt = await self._build_extract_prompt(member_id)
 
-        data, error = await self._run_multimodal_extraction(record, prompt, file_content, mime)
+        data, error = await self._run_multimodal_extraction(
+            record, prompt, file_content, mime, prebuilt_data_urls=prebuilt_data_urls
+        )
         if error:
             record.status = "rejected"
             await self.db.flush()
@@ -524,7 +550,12 @@ class ConsultationService:
         return EXTRACT_PROMPT + f"\n\n当前家庭成员列表：{member_names}\n当前选中的成员ID：{member_id}{tabs_hint}"
 
     async def _run_multimodal_extraction(
-        self, record: ReportRecord, prompt: str, file_content: bytes, mime: str,
+        self,
+        record: ReportRecord,
+        prompt: str,
+        file_content: bytes,
+        mime: str,
+        prebuilt_data_urls: list[str] | None = None,
     ) -> tuple[dict | None, Exception | None]:
         """Run Map-Reduce multimodal extraction. Returns (data, error)."""
         from app.services.image_utils import (
@@ -538,7 +569,10 @@ class ConsultationService:
         import asyncio
 
         multimodal = self.router.get_multimodal_provider()
-        data_urls = await prepare_for_multimodal_async(file_content, mime)
+        if prebuilt_data_urls is not None:
+            data_urls = prebuilt_data_urls
+        else:
+            data_urls = await prepare_for_multimodal_async(file_content, mime)
 
         async def extract_batch(batch: list[str], page_hint: str) -> dict:
             user_content: list[dict] = [

@@ -6,6 +6,7 @@ import { chatApi, type ReportRecord, proactiveApi } from '@/lib/api'
 import type { ChatMessage } from '@/types'
 import ChatBubble from '@/components/ChatBubble'
 import ReportConfirmModal from '@/components/ReportConfirmModal'
+import RedactionModal from '@/components/RedactionModal'
 import VisitPrepPanel from '@/components/VisitPrepPanel'
 
 export default function Chat() {
@@ -31,6 +32,8 @@ export default function Chat() {
   const location = useLocation()
   const [input, setInput] = useState('')
   const [attachedFile, setAttachedFile] = useState<File | null>(null)
+  const [attachedRedactedFiles, setAttachedRedactedFiles] = useState<File[]>([])
+  const [pendingRedactFile, setPendingRedactFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [showReportModal, setShowReportModal] = useState(false)
   const [showVisitPrep, setShowVisitPrep] = useState(false)
@@ -100,6 +103,7 @@ export default function Chat() {
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
+    e.target.value = ''
     if (!file) return
     const validTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
     if (!validTypes.includes(file.type)) {
@@ -110,17 +114,13 @@ export default function Chat() {
       if (memberId != null) setError(memberId, '文件大小不能超过 20MB')
       return
     }
-    setAttachedFile(file)
     if (memberId != null) setError(memberId, null)
-    if (file.type.startsWith('image/')) {
-      setPreviewUrl(URL.createObjectURL(file))
-    } else {
-      setPreviewUrl(null)
-    }
+    setPendingRedactFile(file)
   }
 
   const handleRemoveFile = () => {
     setAttachedFile(null)
+    setAttachedRedactedFiles([])
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl)
       setPreviewUrl(null)
@@ -145,9 +145,8 @@ export default function Chat() {
           if (memberId != null) setError(memberId, '粘贴的图片超过 20MB 限制')
           return
         }
-        setAttachedFile(file)
         if (memberId != null) setError(memberId, null)
-        setPreviewUrl(URL.createObjectURL(file))
+        setPendingRedactFile(file)
         break
       }
     }
@@ -175,6 +174,7 @@ export default function Chat() {
     appendMessage(id, userMsg)
     const userInput = input.trim()
     const fileToSend = attachedFile
+    const redactedToSend = attachedRedactedFiles
     setInput('')
     handleRemoveFile()
     setError(id, null)
@@ -187,7 +187,12 @@ export default function Chat() {
       let visitIntent: { visit_intent: boolean; complaint: string } | null = null
       let riskLevel: ChatMessage['risk_level'] = null
       let toolCalls: ChatMessage['tool_calls']
-      for await (const chunk of chatApi.stream(id, userInput || '请帮我解读这份报告', fileToSend ?? undefined)) {
+      for await (const chunk of chatApi.stream(
+        id,
+        userInput || '请帮我解读这份报告',
+        fileToSend ?? undefined,
+        redactedToSend.length > 0 ? redactedToSend : undefined,
+      )) {
         if (chunk.type === 'delta') {
           fullContent += chunk.data
           setStreamingContent(id, fullContent)
@@ -403,7 +408,21 @@ export default function Chat() {
               <span className="material-symbols-rounded text-primary">description</span>
             </div>
           )}
-          <span className="flex-1 truncate text-sm text-slate-600">{attachedFile.name}</span>
+          <span className="flex-1 truncate text-sm text-slate-600">
+            {attachedFile.name}
+            {attachedRedactedFiles.length > 0 && (
+              <span className="ml-2 rounded-full bg-green-50 px-2 py-0.5 text-xs text-green-700">
+                已脱敏{attachedRedactedFiles.length > 1 ? ` · ${attachedRedactedFiles.length}页` : ''}
+              </span>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPendingRedactFile(attachedFile)}
+            className="rounded-field border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
+          >
+            重新打码
+          </button>
           <button
             onClick={handleRemoveFile}
             className="flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-200 hover:text-slate-600"
@@ -505,6 +524,21 @@ export default function Chat() {
           memberId={memberId}
           initialComplaint={visitPrepComplaint}
           onClose={() => setShowVisitPrep(false)}
+        />
+      )}
+
+      {/* Redaction modal before attaching */}
+      {pendingRedactFile && (
+        <RedactionModal
+          file={pendingRedactFile}
+          onCancel={() => setPendingRedactFile(null)}
+          onConfirm={(originalFile, redactedFiles) => {
+            setPendingRedactFile(null)
+            if (previewUrl) URL.revokeObjectURL(previewUrl)
+            setAttachedFile(originalFile)
+            setAttachedRedactedFiles(redactedFiles)
+            setPreviewUrl(redactedFiles.length > 0 ? URL.createObjectURL(redactedFiles[0]) : null)
+          }}
         />
       )}
     </div>
