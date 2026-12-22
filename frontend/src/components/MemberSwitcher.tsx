@@ -1,7 +1,27 @@
 import { useMemberStore } from '@/stores/memberStore'
 
-export default function MemberSwitcher() {
+export default function MemberSwitcher({ compact = false }: { compact?: boolean }) {
   const { members, currentMemberId, setCurrentMember } = useMemberStore()
+
+  if (compact) {
+    if (members.length === 0) {
+      return <span className="text-xs text-slate-400">未添加成员</span>
+    }
+    return (
+      <select
+        value={currentMemberId ?? ''}
+        onChange={(e) => setCurrentMember(e.target.value ? Number(e.target.value) : null)}
+        aria-label="当前成员"
+        className="max-w-[140px] truncate rounded-field border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+      >
+        {members.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.name}（{relationshipLabel(m.relationship ?? "")}）
+          </option>
+        ))}
+      </select>
+    )
+  }
 
   return (
     <div>

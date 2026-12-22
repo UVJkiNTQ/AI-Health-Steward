@@ -481,24 +481,24 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-2 sm:p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-0 sm:p-4"
       onClick={exporting ? undefined : onCancel}
     >
       <div
-        className="flex max-h-[95vh] w-full max-w-4xl flex-col overflow-hidden rounded-card bg-white shadow-xl"
+        className="flex h-[100dvh] w-full max-w-4xl flex-col overflow-hidden rounded-none bg-white shadow-xl sm:h-auto sm:max-h-[95vh] sm:rounded-card"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="material-symbols-rounded text-primary">shield</span>
-            <h2 className="truncate text-base font-medium text-slate-800">脱敏遮挡</h2>
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-3 py-2 sm:px-4 sm:py-3">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <span className="material-symbols-rounded text-lg text-primary sm:text-xl">shield</span>
+            <h2 className="truncate text-sm font-medium text-slate-800 sm:text-base">脱敏遮挡</h2>
             <span className="hidden truncate text-xs text-slate-400 sm:inline">{file.name}</span>
           </div>
           <button
             onClick={onCancel}
             disabled={exporting}
-            className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
             title="取消"
           >
             <span className="material-symbols-rounded">close</span>
@@ -506,19 +506,20 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
         </div>
 
         {/* Privacy notice */}
-        <div className="flex items-center gap-2 border-b border-amber-100 bg-amber-50 px-4 py-2 text-xs text-amber-800">
-          <span className="material-symbols-rounded text-base text-amber-600">info</span>
-          <span>原文件仅保存在本地硬盘用于归档查看，仅将遮挡后的图片发送给 AI 解析（含后续重试解析）。</span>
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-amber-100 bg-amber-50 px-3 py-1 text-[11px] text-amber-800 sm:gap-2 sm:px-4 sm:py-2 sm:text-xs">
+          <span className="material-symbols-rounded shrink-0 text-sm text-amber-600 sm:text-base">info</span>
+          <span className="truncate sm:hidden">原图仅存本地，仅打码图发 AI</span>
+          <span className="hidden sm:inline">原文件仅保存在本地硬盘用于归档查看，仅将遮挡后的图片发送给 AI 解析（含后续重试解析）。</span>
         </div>
 
-        {/* Toolbar */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+        {/* Toolbar (single scrollable row on mobile) */}
+        <div className="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs sm:flex-wrap sm:gap-2 sm:overflow-visible sm:px-3 sm:py-2">
           {/* Tool mode */}
-          <div className="flex overflow-hidden rounded-field border border-slate-200 bg-white">
+          <div className="flex shrink-0 overflow-hidden rounded-field border border-slate-200 bg-white">
             <button
               type="button"
               onClick={() => setToolMode('rect')}
-              className={`flex min-h-[34px] items-center gap-1 px-2.5 transition ${toolMode === 'rect' ? 'bg-primary text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+              className={`flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap px-2 transition sm:min-h-[34px] sm:px-2.5 ${toolMode === 'rect' ? 'bg-primary text-white' : 'text-slate-600 hover:bg-slate-50'}`}
             >
               <span className="material-symbols-rounded text-base">crop_square</span>
               框选
@@ -526,7 +527,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
             <button
               type="button"
               onClick={() => setToolMode('brush')}
-              className={`flex min-h-[34px] items-center gap-1 border-l border-slate-200 px-2.5 transition ${toolMode === 'brush' ? 'bg-primary text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+              className={`flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap border-l border-slate-200 px-2 transition sm:min-h-[34px] sm:px-2.5 ${toolMode === 'brush' ? 'bg-primary text-white' : 'text-slate-600 hover:bg-slate-50'}`}
             >
               <span className="material-symbols-rounded text-base">brush</span>
               画笔
@@ -534,18 +535,18 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
           </div>
 
           {/* Mask style */}
-          <div className="flex overflow-hidden rounded-field border border-slate-200 bg-white">
+          <div className="flex shrink-0 overflow-hidden rounded-field border border-slate-200 bg-white">
             <button
               type="button"
               onClick={() => setMaskStyle('black')}
-              className={`min-h-[34px] px-2.5 transition ${maskStyle === 'black' ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+              className={`min-h-[32px] shrink-0 whitespace-nowrap px-2 transition sm:min-h-[34px] sm:px-2.5 ${maskStyle === 'black' ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-50'}`}
             >
               涂黑
             </button>
             <button
               type="button"
               onClick={() => setMaskStyle('mosaic')}
-              className={`min-h-[34px] border-l border-slate-200 px-2.5 transition ${maskStyle === 'mosaic' ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+              className={`min-h-[32px] shrink-0 whitespace-nowrap border-l border-slate-200 px-2 transition sm:min-h-[34px] sm:px-2.5 ${maskStyle === 'mosaic' ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-50'}`}
             >
               马赛克
             </button>
@@ -553,13 +554,13 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
 
           {/* Brush size */}
           {toolMode === 'brush' && (
-            <div className="flex overflow-hidden rounded-field border border-slate-200 bg-white">
+            <div className="flex shrink-0 overflow-hidden rounded-field border border-slate-200 bg-white">
               {(['sm', 'md', 'lg'] as BrushSize[]).map((sz, i) => (
                 <button
                   key={sz}
                   type="button"
                   onClick={() => setBrushSize(sz)}
-                  className={`min-h-[34px] px-2.5 transition ${i > 0 ? 'border-l border-slate-200' : ''} ${brushSize === sz ? 'bg-primary-light font-medium text-primary' : 'text-slate-600 hover:bg-slate-50'}`}
+                  className={`min-h-[32px] shrink-0 whitespace-nowrap px-2 transition sm:min-h-[34px] sm:px-2.5 ${i > 0 ? 'border-l border-slate-200' : ''} ${brushSize === sz ? 'bg-primary-light font-medium text-primary' : 'text-slate-600 hover:bg-slate-50'}`}
                 >
                   {sz === 'sm' ? '细' : sz === 'md' ? '中' : '粗'}
                 </button>
@@ -572,7 +573,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
             type="button"
             onClick={handleMaskTopCurrent}
             disabled={loading || pages.length === 0}
-            className="min-h-[34px] rounded-field border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+            className="min-h-[32px] shrink-0 whitespace-nowrap rounded-field border border-slate-200 bg-white px-2 text-slate-700 hover:bg-slate-100 disabled:opacity-40 sm:min-h-[34px] sm:px-2.5"
           >
             遮挡本页顶部
           </button>
@@ -581,19 +582,19 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
               type="button"
               onClick={handleMaskTopAll}
               disabled={loading}
-              className="min-h-[34px] rounded-field border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              className="min-h-[32px] shrink-0 whitespace-nowrap rounded-field border border-slate-200 bg-white px-2 text-slate-700 hover:bg-slate-100 disabled:opacity-40 sm:min-h-[34px] sm:px-2.5"
             >
               所有页顶部遮挡
             </button>
           )}
 
           {/* Undo & Clear */}
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:ml-auto">
             <button
               type="button"
               onClick={handleUndo}
               disabled={currentMaskCount === 0 || loading}
-              className="flex min-h-[34px] items-center gap-1 rounded-field border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              className="flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-field border border-slate-200 bg-white px-2 text-slate-700 hover:bg-slate-100 disabled:opacity-40 sm:min-h-[34px] sm:px-2.5"
             >
               <span className="material-symbols-rounded text-base">undo</span>
               撤销
@@ -602,7 +603,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
               type="button"
               onClick={handleClearPage}
               disabled={currentMaskCount === 0 || loading}
-              className="flex min-h-[34px] items-center gap-1 rounded-field border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              className="flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-field border border-slate-200 bg-white px-2 text-slate-700 hover:bg-slate-100 disabled:opacity-40 sm:min-h-[34px] sm:px-2.5"
             >
               <span className="material-symbols-rounded text-base">delete_sweep</span>
               清空本页
@@ -611,7 +612,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
         </div>
 
         {/* Canvas area */}
-        <div className="relative flex min-h-[280px] flex-1 items-center justify-center overflow-auto bg-slate-200/70 p-2 sm:p-4">
+        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-slate-200/70 p-1.5 sm:min-h-[280px] sm:p-4">
           {loading ? (
             <div className="flex flex-col items-center gap-2 text-slate-500">
               <span className="material-symbols-rounded animate-spin text-3xl text-primary">progress_activity</span>
@@ -629,13 +630,13 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
               onPointerUp={commitDraft}
               onPointerCancel={commitDraft}
               style={{ touchAction: 'none' }}
-              className="max-h-[58vh] w-auto max-w-full cursor-crosshair select-none rounded bg-white shadow-md"
+              className="max-h-full w-auto max-w-full cursor-crosshair select-none rounded bg-white shadow-md sm:max-h-[58vh]"
             />
           )}
         </div>
 
         {/* Pagination & Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:px-4 sm:py-3">
           <div className="flex items-center gap-2 text-xs text-slate-500">
             {pages.length > 1 ? (
               <>
@@ -643,28 +644,28 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
                   type="button"
                   onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
                   disabled={currentPage === 0 || exporting}
-                  className="min-h-[34px] rounded-field border border-slate-200 px-2.5 text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  className="min-h-[32px] rounded-field border border-slate-200 px-2 text-slate-700 hover:bg-slate-50 disabled:opacity-40 sm:min-h-[34px] sm:px-2.5"
                 >
                   上一页
                 </button>
-                <span className="min-w-[80px] text-center font-medium text-slate-700">
-                  第 {currentPage + 1} / {pages.length} 页
+                <span className="min-w-[68px] text-center font-medium text-slate-700 sm:min-w-[80px]">
+                  {currentPage + 1} / {pages.length} 页
                 </span>
                 <button
                   type="button"
                   onClick={() => setCurrentPage((p) => Math.min(pages.length - 1, p + 1))}
                   disabled={currentPage >= pages.length - 1 || exporting}
-                  className="min-h-[34px] rounded-field border border-slate-200 px-2.5 text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  className="min-h-[32px] rounded-field border border-slate-200 px-2 text-slate-700 hover:bg-slate-50 disabled:opacity-40 sm:min-h-[34px] sm:px-2.5"
                 >
                   下一页
                 </button>
               </>
             ) : (
-              <span>在画面上拖拽框选或涂抹需要隐藏的隐私区域</span>
+              <span className="hidden sm:inline">在画面上拖拽框选或涂抹需要隐藏的隐私区域</span>
             )}
             {totalMaskCount > 0 && (
-              <span className="rounded-full bg-primary-light px-2 py-0.5 text-primary">
-                已添加 {totalMaskCount} 处遮挡
+              <span className="whitespace-nowrap rounded-full bg-primary-light px-2 py-0.5 text-primary">
+                已遮挡 {totalMaskCount} 处
               </span>
             )}
           </div>
@@ -673,12 +674,12 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
             <span className="text-xs text-red-600">{loadError}</span>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-2">
             <button
               type="button"
               onClick={onCancel}
               disabled={exporting}
-              className="min-h-[36px] rounded-field border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+              className="min-h-[34px] rounded-field border border-slate-200 px-3 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-50 sm:min-h-[36px] sm:px-4"
             >
               取消
             </button>
@@ -686,7 +687,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
               type="button"
               onClick={handleConfirm}
               disabled={loading || pages.length === 0 || exporting}
-              className="flex min-h-[36px] items-center gap-1.5 rounded-field bg-primary px-4 text-sm text-white hover:bg-primary-hover disabled:opacity-50"
+              className="flex min-h-[34px] items-center gap-1.5 rounded-field bg-primary px-3 text-sm text-white hover:bg-primary-hover disabled:opacity-50 sm:min-h-[36px] sm:px-4"
             >
               {exporting && <span className="material-symbols-rounded animate-spin text-base">progress_activity</span>}
               {exporting ? '处理中...' : '确认并上传'}

@@ -106,12 +106,12 @@ export default function Reports() {
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-3">
-        <div className="flex items-center gap-2">
-          <span className="material-symbols-rounded text-primary">description</span>
-          <h1 className="text-lg font-medium text-slate-800">报告管理</h1>
+      <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5 sm:px-6 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="material-symbols-rounded shrink-0 text-primary">description</span>
+          <h1 className="truncate text-base font-medium text-slate-800 sm:text-lg">报告管理</h1>
           {currentMember && (
-            <span className="ml-2 rounded-full bg-primary-light px-2 py-0.5 text-xs text-primary">
+            <span className="ml-1 hidden rounded-full bg-primary-light px-2 py-0.5 text-xs text-primary sm:ml-2 sm:inline">
               {currentMember.name}
             </span>
           )}
@@ -136,7 +136,7 @@ export default function Reports() {
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto bg-bg-secondary p-6">
+      <div className="flex-1 overflow-y-auto bg-bg-secondary p-3 sm:p-6">
         {isLoading ? (
           <div className="flex h-64 items-center justify-center">
             <span className="material-symbols-rounded animate-spin text-3xl text-slate-300">progress_activity</span>
@@ -155,36 +155,37 @@ export default function Reports() {
               return (
                 <div
                   key={r.id}
-                  className="flex items-center gap-4 rounded-card border border-slate-200 bg-white p-4 transition hover:border-primary/30"
+                  className="flex flex-col gap-3 rounded-card border border-slate-200 bg-white p-3.5 transition hover:border-primary/30 sm:flex-row sm:items-center sm:gap-4 sm:p-4"
                 >
+                  <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
                   {/* File thumbnail */}
                   {r.file_type === 'application/pdf' ? (
-                    <div className="flex h-12 w-12 items-center justify-center rounded-field bg-slate-50">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-field bg-slate-50">
                       <span className="material-symbols-rounded text-slate-400">picture_as_pdf</span>
                     </div>
                   ) : (
                     <img
                       src={`${BASE_URL}/members/${currentMemberId}/reports/${r.id}/file`}
                       alt={r.file_name}
-                      className="h-12 w-12 cursor-pointer rounded-field object-cover ring-1 ring-slate-200 transition hover:ring-primary"
+                      className="h-12 w-12 shrink-0 cursor-pointer rounded-field object-cover ring-1 ring-slate-200 transition hover:ring-primary"
                       onClick={() => setPreviewImage(`${BASE_URL}/members/${currentMemberId}/reports/${r.id}/file`)}
                     />
                   )}
 
                   {/* Info */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                       <span className="truncate text-sm font-medium text-slate-800">{r.file_name}</span>
-                      <span className={`rounded-full px-2 py-0.5 text-xs ${status.color}`}>{status.text}</span>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${status.color}`}>{status.text}</span>
                     </div>
-                    <div className="mt-1 flex items-center gap-3 text-xs text-slate-400">
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-400">
                       <span>{formatDate(r.report_date || r.created_at)}</span>
                       <span>{formatFileSize(r.file_size)}</span>
                       {r.report_type && <span className="truncate">{r.report_type}</span>}
                       <span>来源: {SOURCE_LABELS[r.source] || r.source}</span>
                     </div>
                     {r.status === 'archived' && (
-                      <div className="mt-1 flex gap-3 text-xs text-slate-500">
+                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-500">
                         {r.saved_metrics > 0 && <span>指标 {r.saved_metrics}</span>}
                         {r.saved_lab_tests > 0 && <span>检验 {r.saved_lab_tests}</span>}
                         {r.saved_exam_findings > 0 && <span>检查 {r.saved_exam_findings}</span>}
@@ -196,9 +197,10 @@ export default function Reports() {
                       <p className="mt-1 text-xs text-slate-400 line-clamp-1">{r.summary}</p>
                     )}
                   </div>
+                  </div>
 
                   {/* Actions */}
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     {isPending && (
                       <button
                         onClick={() => setSelectedReport(r)}

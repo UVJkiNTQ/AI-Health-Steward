@@ -116,8 +116,8 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
     : null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="max-h-[85vh] w-[600px] overflow-y-auto rounded-card bg-white p-6 shadow-lg" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-0" onClick={onClose}>
+      <div className="max-h-[90vh] w-[calc(100vw-1.5rem)] max-w-[600px] overflow-y-auto rounded-card bg-white p-4 shadow-lg sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-medium text-slate-800">
             {isArchived ? '报告详情' : currentReport ? '确认入档' : '报告导入'}

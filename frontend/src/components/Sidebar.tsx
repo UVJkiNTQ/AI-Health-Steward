@@ -1,13 +1,13 @@
 import { NavLink } from 'react-router-dom'
 import MemberSwitcher from './MemberSwitcher'
 
-interface NavItem {
+export interface NavItem {
   to: string
   label: string
   icon: string
 }
 
-const NAV_ITEMS: NavItem[] = [
+export const NAV_ITEMS: NavItem[] = [
   { to: '/home', label: '家庭速览', icon: 'home' },
   { to: '/dashboard', label: '画像看板', icon: 'dashboard' },
   { to: '/chat', label: 'AI 咨询', icon: 'forum' },
@@ -20,30 +20,48 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/settings', label: '设置', icon: 'settings' },
 ]
 
-export default function Sidebar() {
+interface SidebarProps {
+  mobileOpen?: boolean
+  onClose?: () => void
+}
+
+function SidebarContent({ onItemClick, showClose }: { onItemClick?: () => void; showClose?: boolean }) {
   return (
-    <aside className="flex w-64 flex-col border-r border-slate-200 bg-bg-primary">
+    <>
       {/* Logo / title */}
-      <div className="flex h-16 items-center gap-2 border-b border-slate-200 px-6">
-        <span className="material-symbols-rounded text-2xl text-primary">
-          health_and_safety
-        </span>
-        <span className="text-lg font-semibold text-slate-800">
-          家庭健康管家
-        </span>
+      <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 px-6">
+        <div className="flex items-center gap-2">
+          <span className="material-symbols-rounded text-2xl text-primary">
+            health_and_safety
+          </span>
+          <span className="text-lg font-semibold text-slate-800">
+            家庭健康管家
+          </span>
+        </div>
+        {showClose && (
+          <button
+            type="button"
+            onClick={onItemClick}
+            className="flex h-8 w-8 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100"
+            aria-label="关闭菜单"
+          >
+            <span className="material-symbols-rounded">close</span>
+          </button>
+        )}
       </div>
 
       {/* Member switcher */}
-      <div className="border-b border-slate-200 p-4">
+      <div className="shrink-0 border-b border-slate-200 p-4">
         <MemberSwitcher />
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 space-y-1 p-3">
+      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
         {NAV_ITEMS.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
+            onClick={onItemClick}
             className={({ isActive }) =>
               `flex items-center gap-3 rounded-field px-3 py-2.5 text-sm font-medium transition-colors ${
                 isActive
@@ -57,6 +75,31 @@ export default function Sidebar() {
           </NavLink>
         ))}
       </nav>
-    </aside>
+    </>
+  )
+}
+
+export default function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
+  return (
+    <>
+      {/* Desktop sidebar */}
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-bg-primary md:flex">
+        <SidebarContent />
+      </aside>
+
+      {/* Mobile drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 md:hidden">
+          <div
+            className="absolute inset-0 bg-black/40"
+            onClick={onClose}
+            aria-hidden="true"
+          />
+          <aside className="fixed inset-y-0 left-0 z-50 flex w-64 max-w-[80vw] flex-col bg-bg-primary shadow-xl">
+            <SidebarContent onItemClick={onClose} showClose />
+          </aside>
+        </div>
+      )}
+    </>
   )
 }

@@ -331,12 +331,12 @@ export default function Chat() {
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-3">
-        <div className="flex items-center gap-2">
-          <span className="material-symbols-rounded text-primary">forum</span>
-          <h1 className="text-lg font-medium text-slate-800">AI 健康咨询</h1>
+      <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3 py-2.5 sm:px-6 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="material-symbols-rounded shrink-0 text-primary">forum</span>
+          <h1 className="truncate text-base font-medium text-slate-800 sm:text-lg">AI 健康咨询</h1>
           {currentMember && (
-            <span className="ml-2 rounded-full bg-primary-light px-2 py-0.5 text-xs text-primary">
+            <span className="ml-1 hidden rounded-full bg-primary-light px-2 py-0.5 text-xs text-primary sm:ml-2 sm:inline">
               {currentMember.name}
             </span>
           )}
@@ -344,7 +344,7 @@ export default function Chat() {
       </div>
 
       {/* Messages */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto bg-bg-secondary px-6 py-4">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto bg-bg-secondary px-3 py-3 sm:px-6 sm:py-4">
         {isLoadingHistory && (
           <div className="flex h-full items-center justify-center">
             <div className="flex items-center gap-2 text-slate-400">
@@ -400,7 +400,7 @@ export default function Chat() {
 
       {/* File preview */}
       {attachedFile && (
-        <div className="flex items-center gap-3 border-t border-slate-200 bg-slate-50 px-6 py-2">
+        <div className="flex items-center gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 sm:gap-3 sm:px-6">
           {previewUrl ? (
             <img src={previewUrl} alt="预览" className="h-12 w-12 rounded-field object-cover" />
           ) : (
@@ -433,7 +433,7 @@ export default function Chat() {
       )}
 
       {/* Input */}
-      <div className="border-t border-slate-200 bg-white px-6 py-4">
+      <div className="border-t border-slate-200 bg-white px-3 py-2.5 sm:px-6 sm:py-4">
         {/* Report extraction card */}
         {extractingReport && (
           <div className="mb-3 flex items-center gap-2 rounded-field border border-blue-200 bg-blue-50 px-4 py-2">
@@ -464,7 +464,7 @@ export default function Chat() {
             </button>
           </div>
         )}
-        <div className="flex items-end gap-3">
+        <div className="flex items-end gap-2 sm:gap-3">
           <input
             ref={fileInputRef}
             type="file"
