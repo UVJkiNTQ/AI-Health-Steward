@@ -19,12 +19,14 @@ class EmbeddingProvider:
     def __init__(self) -> None:
         _s = get_settings()
         self.base_url = (_s.EMBEDDING_API_BASE or _s.TEXT_API_BASE).rstrip("/")
-        self.api_key = _s.EMBEDDING_API_KEY or _s.TEXT_API_KEY
-        self.model = _s.EMBEDDING_MODEL
+        self.api_key = _s.EMBEDDING_API_KEY or (
+            _s.TEXT_API_KEY if self.base_url == _s.TEXT_API_BASE.rstrip("/") else ""
+        )
+        self.model = "" if _s.OFFLINE_MODE else _s.EMBEDDING_MODEL
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.base_url and self.api_key and self.model)
+        return bool(self.base_url and self.api_key and self.api_key != "sk-your-key-here" and self.model)
 
     async def embed(self, text: str) -> list[float]:
         """Generate embedding for a single text. Returns float vector."""
@@ -41,7 +43,10 @@ class EmbeddingProvider:
             )
             resp.raise_for_status()
             data = resp.json()
-        return data["data"][0]["embedding"]
+        vector = data["data"][0]["embedding"]
+        if len(vector) != 1024:
+            raise ValueError("向量维度必须为 1024")
+        return vector
 
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Generate embeddings for multiple texts."""
@@ -60,6 +65,8 @@ class EmbeddingProvider:
             data = resp.json()
         # Sort by index to ensure order
         items = sorted(data["data"], key=lambda d: d["index"])
+        if len(items) != len(texts) or any(len(item["embedding"]) != 1024 for item in items):
+            raise ValueError("向量数量错误或维度不是 1024")
         return [item["embedding"] for item in items]
 
     async def health_check(self) -> dict:
@@ -73,4 +80,4 @@ class EmbeddingProvider:
             return {"status": "ok", "latency_ms": ms, "dimensions": len(vec)}
         except Exception as e:
             ms = int((time.monotonic() - t0) * 1000)
-            return {"status": "error", "latency_ms": ms, "error": str(e)}
+            return {"status": "error", "latency_ms": ms, "error": type(e).__name__}

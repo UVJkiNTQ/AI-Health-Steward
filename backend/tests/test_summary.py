@@ -1,6 +1,7 @@
 """Tests for health summary service (rule-based stats + markdown rendering)."""
 from __future__ import annotations
 
+from app.core.utils import beijing_today
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -136,9 +137,10 @@ def test_render_markdown_structure():
     assert "不构成医疗建议" in md
 
 
-def test_render_markdown_no_data_peaceful():
+def test_render_markdown_no_data_is_uncertain():
     md = summary_service._render_markdown("weekly", date(2026, 8, 1), date(2026, 8, 7), {"trends": []}, {"abnormal": [], "critical": []}, [], [])
-    assert "指标整体平稳" in md
+    assert "指标整体平稳" not in md
+    assert "数据可能不完整" in md
 
 
 def test_generate_summary_commits():
@@ -292,7 +294,7 @@ async def test_sync_recheck_tasks_creates_new(monkeypatch):
         items = [{"指标": "甘油三酯", "建议": "建议尽快复查", "理由": "上次异常"}]
         n = await summary_service._sync_recheck_tasks(db, 6, items)
         assert n == 1
-        assert created_rows[0].due_date == date.today()
+        assert created_rows[0].due_date == beijing_today()
         assert created_rows[0].priority == "critical"
     finally:
         if orig is not None:
@@ -308,7 +310,7 @@ async def test_sync_recheck_tasks_updates_existing():
 
     existing = HealthTask(
         member_id=6, task_type="recheck", title="复查甘油三酯",
-        priority="normal", due_date=date(2026, 9, 9), status="open",
+        priority="normal", due_date=beijing_today() - timedelta(days=1), status="open",
         source_ref="recheck:甘油三酯", auto_generated=True,
     )
     db = AsyncMock()
@@ -320,7 +322,7 @@ async def test_sync_recheck_tasks_updates_existing():
     n = await summary_service._sync_recheck_tasks(db, 6, items)
     # existing updated, not re-created; grouped description includes metric detail
     assert n == 0
-    assert existing.due_date == date.today() + timedelta(days=90)
+    assert existing.due_date == beijing_today() - timedelta(days=1)
     assert existing.description == "甘油三酯：偏高"
 
 

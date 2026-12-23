@@ -66,7 +66,7 @@ async def extract_metrics_from_text(
         from app.services.image_utils import parse_model_json
         data = parse_model_json(response.content)
     except Exception as e:
-        logger.warning("Metric extraction failed: %s", e)
+        logger.warning("Metric extraction failed: %s", type(e).__name__)
         return []
 
     metrics = data.get("metrics", [])

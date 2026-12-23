@@ -35,43 +35,57 @@ def main() -> int:
     base = (args.base or BASE).rstrip("/")
     headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
     client = httpx.Client(base_url=base, timeout=120, headers=headers)
+    member_id = None
+    try:
 
-    r = client.post(f"{PREFIX}/members", json={"name": "报告E2E", "gender": "male", "birth_date": "1970-01-01"})
-    member_id = r.json()["id"]
-    print(f"member created id={member_id}")
+        r = client.post(f"{PREFIX}/members", json={"name": "报告E2E", "gender": "male", "birth_date": "1970-01-01"})
+        member_id = r.json()["id"]
+        print(f"member created id={member_id}")
 
-    files = {"file": ("report.png", _fake_report_png(), "image/png")}
-    files = {"file": ("report.png", _fake_report_png(), "image/png")}
-    r = client.post(f"{PREFIX}/members/{member_id}/reports/upload", files=files, data={"source": "report_page"})
-    print(f"upload -> {r.status_code}")
-    if r.status_code != 200:
-        print(r.text[:1000])
-        client.delete(f"{PREFIX}/members/{member_id}")
-        return 1
-    rec = r.json()
-    report_id = rec["id"]
-    print(f"report id={report_id} status={rec['status']}")
-    print("extraction:", (rec.get("extraction") or {}))
-
-    # Confirm/archive the extracted report
-    ext = rec.get("extraction")
-    if ext:
-        keep = {"keep_metric_indices": list(range(len(ext.get("metrics", []))))} if ext.get("metrics") else {}
-        cr = client.post(
-            f"{PREFIX}/members/{member_id}/reports/{report_id}/confirm",
-            json={"extraction": ext, **keep},
-        )
-        print(f"confirm -> {cr.status_code} {cr.text[:300]}")
-        if cr.status_code != 200:
-            client.delete(f"{PREFIX}/members/{member_id}")
+        files = {"file": ("report.png", _fake_report_png(), "image/png")}
+        r = client.post(f"{PREFIX}/members/{member_id}/reports/upload", files=files, data={"source": "report_page"})
+        print(f"upload -> {r.status_code}")
+        if r.status_code != 200:
+            print(r.text[:1000])
             return 1
-        # verify metrics were archived for the member
-        mr = client.get(f"{PREFIX}/members/{member_id}/metrics")
-        print(f"member metrics count -> {len(mr.json())}")
+        rec = r.json()
+        report_id = rec["id"]
+        print(f"report id={report_id} status={rec['status']}")
+        print("extraction:", (rec.get("extraction") or {}))
 
-    client.delete(f"{PREFIX}/members/{member_id}")
-    print("DONE")
-    return 0
+        # Confirm/archive the extracted report
+        ext = rec.get("extraction")
+        if not ext:
+            return 1
+        ext["report_date"] = ext.get("report_date") or "2020-01-01"
+        if ext:
+            keep = {"keep_metric_indices": list(range(len(ext.get("metrics", []))))} if ext.get("metrics") else {}
+            cr = client.post(
+                f"{PREFIX}/members/{member_id}/reports/{report_id}/confirm",
+                json={"extraction": ext, **keep},
+            )
+            print(f"confirm -> {cr.status_code} {cr.text[:300]}")
+            if cr.status_code != 200:
+                return 1
+            # verify metrics were archived for the member
+            mr = client.get(f"{PREFIX}/members/{member_id}/metrics")
+            print(f"member metrics count -> {len(mr.json())}")
+
+        print("DONE")
+        return 0
+    finally:
+        try:
+            if member_id:
+                path = f"{PREFIX}/members/{member_id}"
+                try:
+                    reports = client.get(path + "/reports")
+                    reports.raise_for_status()
+                    for report in reports.json():
+                        client.delete(f"{path}/reports/{report['id']}").raise_for_status()
+                finally:
+                    client.delete(path).raise_for_status()
+        finally:
+            client.close()
 
 
 if __name__ == "__main__":

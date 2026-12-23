@@ -71,12 +71,13 @@ def test_assess_scale_tool_questions_mode():
 
 
 def test_assess_scale_tool_result():
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, MagicMock
 
     import asyncio
 
     tool = AssessScaleTool()
     db = AsyncMock()
+    db.add = MagicMock()
     db.flush = AsyncMock()
 
     full = {f"phq{i}": 3 for i in range(1, 10)}
@@ -96,12 +97,13 @@ def test_assess_scale_tool_result():
 
 def test_assess_scale_tool_persists_every_submission():
     """Repeated conversational assessments must all be stored."""
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, MagicMock
 
     import asyncio
 
     tool = AssessScaleTool()
     db = AsyncMock()
+    db.add = MagicMock()
     db.flush = AsyncMock()
 
     full = {f"phq{i}": 0 for i in range(1, 10)}
@@ -112,12 +114,13 @@ def test_assess_scale_tool_persists_every_submission():
 
 
 def test_assess_scale_tool_rejects_incomplete_answers():
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, MagicMock
 
     import asyncio
 
     tool = AssessScaleTool()
     db = AsyncMock()
+    db.add = MagicMock()
     db.flush = AsyncMock()
 
     result = asyncio.run(tool.execute(db, 6, scale_code="phq9", answers={"phq1": 3}))
@@ -127,12 +130,13 @@ def test_assess_scale_tool_rejects_incomplete_answers():
 
 
 def test_assess_scale_tool_rejects_out_of_range_answers():
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, MagicMock
 
     import asyncio
 
     tool = AssessScaleTool()
     db = AsyncMock()
+    db.add = MagicMock()
     db.flush = AsyncMock()
 
     full = {f"phq{i}": 0 for i in range(1, 10)}

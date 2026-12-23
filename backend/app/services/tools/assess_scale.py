@@ -78,6 +78,8 @@ class AssessScaleTool(HealthTool):
             }
 
         # Mode 2: score submission
+        if not isinstance(answers, dict):
+            return {"ok": False, "message": "请按题目编号提交答案对象"}
         problems = scale.validate_answers(answers)
         if problems:
             return {"ok": False, "message": "答卷不完整或取值非法：" + "；".join(problems)}
@@ -112,6 +114,7 @@ class AssessScaleTool(HealthTool):
             risk_level=risk_level,
             risk_label=risk_label,
             advice=advice,
+            interpretation=f"总分 {total:g}，触发条目级规则：{risk_label}" if red_flags else None,
         )
         db.add(result)
         await db.flush()

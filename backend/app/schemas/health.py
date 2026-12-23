@@ -64,6 +64,7 @@ class MetricRecordUpdate(BaseModel):
 
 
 class MetricRecordResponse(MetricRecordBase):
+    value: Optional[float]
     id: int
     member_id: int
     is_abnormal: bool

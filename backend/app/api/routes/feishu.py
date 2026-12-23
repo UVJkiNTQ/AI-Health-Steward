@@ -5,7 +5,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,17 +34,17 @@ def _to_dict(ch: FeishuChannel) -> dict:
 
 
 class ChannelCreate(BaseModel):
-    name: str
-    app_id: str
-    app_secret: str
+    name: str = Field(min_length=1, max_length=64)
+    app_id: str = Field(min_length=1, max_length=128)
+    app_secret: str = Field(min_length=1, max_length=256)
     member_id: Optional[int] = None
     is_active: bool = True
 
 
 class ChannelUpdate(BaseModel):
-    name: Optional[str] = None
-    app_id: Optional[str] = None
-    app_secret: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=64)
+    app_id: Optional[str] = Field(None, min_length=1, max_length=128)
+    app_secret: Optional[str] = Field(None, min_length=1, max_length=256)
     member_id: Optional[int] = None
     is_active: Optional[bool] = None
 
@@ -75,6 +75,10 @@ async def create_channel(
     payload: ChannelCreate,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    if payload.member_id is not None:
+        member = await db.get(FamilyMember, payload.member_id)
+        if member is None or member.is_deleted:
+            raise HTTPException(404, "成员不存在")
     ch = FeishuChannel(
         name=payload.name,
         app_id=payload.app_id,
@@ -127,7 +131,7 @@ async def update_channel(
     await db.refresh(ch)
 
     # Reload if any config field changed (app_id/secret/member_id/is_active)
-    if changed_config or payload.is_active is not None or payload.member_id is not None:
+    if changed_config or payload.is_active is not None or "member_id" in payload.model_fields_set:
         await feishu_bot.reload()
 
     return _to_dict(ch)

@@ -13,7 +13,7 @@ import asyncio
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -95,21 +95,26 @@ def test_wipe_accepts_exact_confirmation(tmp_path, monkeypatch):
     """A confirmed wipe really deletes files, so it gets its own folders."""
     userdata = tmp_path / "userdata"
     userdata.mkdir()
-    (userdata / "报告.png").write_bytes(b"x")
+    (userdata / "member_1").mkdir()
+    (userdata / "member_1/报告.png").write_bytes(b"x")
     monkeypatch.setattr(
         settings_routes,
         "get_settings",
         lambda: _fake_settings(userdata, tmp_path / "uploads"),
     )
     db = AsyncMock()
-    db.execute.return_value = SimpleNamespace(rowcount=0)
+    result_set = MagicMock()
+    result_set.scalars.return_value.all.return_value = [
+        SimpleNamespace(id=1, file_name="member_1/报告.png", file_type="image/png")
+    ]
+    db.execute.side_effect = [result_set, MagicMock()] + [SimpleNamespace(rowcount=0)] * len(settings_routes._health_tables())
     result = asyncio.run(
         settings_routes.wipe_all_data(confirm="DELETE", db=db)
     )
     assert result["deleted"] is True
     assert "tables" in result
     assert result["files_removed"] == 1
-    assert list(userdata.iterdir()) == []
+    assert not (userdata / "member_1/报告.png").exists()
     assert db.execute.called
 
 
@@ -132,10 +137,11 @@ def test_purge_removes_files_and_directories(tmp_path, monkeypatch):
     monkeypatch.setattr(
         settings_routes, "get_settings", lambda: _fake_settings(userdata, uploads)
     )
-    removed = _purge_user_files()
-
+    unrelated = userdata / "private.txt"
+    unrelated.write_text("keep")
+    removed = _purge_user_files([SimpleNamespace(id=1, file_type="image/png", file_name="王/2025/01/报告.png")])
     assert removed == 2
-    assert list(userdata.iterdir()) == []
+    assert unrelated.read_text() == "keep"
     assert list(uploads.iterdir()) == []
 
 

@@ -12,10 +12,10 @@ from app.core.department_mapping import suggest_department, DEPARTMENTS
 class TestSuggestDepartment:
     """Tests for the department suggestion rules."""
 
-    def test_chest_pain_to_cardiology(self):
+    def test_chest_pain_prioritizes_emergency(self):
         dept, reason = suggest_department("胸痛胸闷", [])
-        assert dept == "心内科"
-        assert "胸痛" in reason
+        assert dept == "急诊科"
+        assert "急症" in reason
 
     def test_dizziness_with_hypertension_to_cardiology(self):
         """Cross-rule: 头晕 + 高血压 → 心内科 (not 神经内科)."""
@@ -61,7 +61,7 @@ class TestVisitPrepService:
         db.execute = AsyncMock(return_value=MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))))
 
         result = await suggest_dept(db, 1, "胸痛")
-        assert result["department"] == "心内科"
+        assert result["department"] == "急诊科"
 
     @pytest.mark.asyncio
     async def test_generate_visit_prep_returns_structure(self):

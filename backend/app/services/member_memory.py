@@ -111,10 +111,13 @@ async def maybe_compact_memory(
             max_tokens=800,
         )
         new_summary = response.content.strip()
-        if not new_summary:
+        if (not new_summary or len(new_summary) > 4000
+                or getattr(response, "finish_reason", "stop") not in ("stop", None)
+                or new_summary.startswith(("{", "<", "错误", "Error", "抱歉"))
+                or (member.memory_summary and len(new_summary) < len(member.memory_summary) // 3)):
             return member.memory_summary
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Memory compaction failed for member %s: %s", member_id, exc)
+        logger.warning("Memory compaction failed for member %s: %s", member_id, type(exc).__name__)
         return member.memory_summary
 
     member.memory_summary = new_summary

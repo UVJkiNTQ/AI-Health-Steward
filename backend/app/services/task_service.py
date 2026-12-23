@@ -10,23 +10,13 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import case, select
+from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.utils import metric_label as _metric_label
 from app.models.tasks import HealthTask
 
 logger = logging.getLogger(__name__)
-
-# Priority for auto-generated task types
-_TASK_DEFAULTS: dict[str, dict[str, Any]] = {
-    "medication": {"priority": "normal"},
-    "recheck": {"priority": "normal"},
-    "checkup": {"priority": "normal"},
-    "vaccination": {"priority": "normal"},
-    "followup": {"priority": "normal"},
-}
-
 
 async def _add_task(
     db: AsyncSession,
@@ -51,6 +41,12 @@ async def _add_task(
     When an equivalent open task exists it is refreshed (most urgent priority,
     earliest due date) instead of duplicated.
     """
+    title = title[:128]
+    source_ref = source_ref[:64] if source_ref else None
+    # Serialize competing inserts for one member.
+    from app.models.family import FamilyMember
+    if isinstance(db, AsyncSession):
+        await db.execute(select(FamilyMember.id).where(FamilyMember.id == member_id).with_for_update())
     existing = (
         await db.execute(
             select(HealthTask).where(
@@ -69,7 +65,7 @@ async def _add_task(
         ):
             existing.due_date = due_date
         await db.flush()
-        return None
+        return None if auto_generated else existing
     task = HealthTask(
         member_id=member_id,
         task_type=task_type,
@@ -107,13 +103,21 @@ async def handle_metric_recorded(
     calibrates the due date — avoiding duplicate to-dos from dual sources.
     """
     if is_critical:
+        import json
+        from app.models.health import ChatMessage
+        label = _metric_label(metric_name)
+        db.add(ChatMessage(
+            member_id=member_id, source="proactive", role="assistant", message_type="proactive",
+            content=f"{label}记录出现危急标记，请立即核对原始数据并尽快就医。",
+            metadata_json=json.dumps({"priority": "critical", "patrol_id": f"critical:{record_id}"}),
+        ))
         return await _add_task(
             db,
             member_id,
             "recheck",
             f"尽快复查{_metric_label(metric_name)}",
             description="检测到危急值，请尽快就医或复测确认。",
-            due_date=date.today(),
+            due_date=datetime.now(timezone(timedelta(hours=8))).date(),
             priority="critical",
             source_ref=f"metric:{record_id}",
         )
@@ -158,7 +162,7 @@ async def handle_diagnosis_added(
         "followup",
         f"{disease_name} 定期随访",
         description="该慢性病处于管理期，建议按医嘱定期随访复查。",
-        due_date=date.today() + timedelta(days=90),
+        due_date=datetime.now(timezone(timedelta(hours=8))).date() + timedelta(days=90),
         priority="normal",
         source_ref=f"diagnosis:{diagnosis_id}",
     )
@@ -177,7 +181,7 @@ async def handle_checkup_generated(
         "checkup",
         title,
         description="根据体检推荐，建议预约该项检查。",
-        due_date=date.today() + timedelta(days=90),
+        due_date=datetime.now(timezone(timedelta(hours=8))).date() + timedelta(days=90),
         priority="normal",
         source_ref=f"checkup:{checkup_id}",
     )
@@ -246,7 +250,7 @@ async def overview(
         )
     )
     tasks = list(result.scalars().all())
-    today = date.today()
+    today = datetime.now(timezone(timedelta(hours=8))).date()
     by_member: dict[int, dict[str, Any]] = {}
     for t in tasks:
         d = by_member.setdefault(t.member_id, {"member_id": t.member_id, "open": 0, "overdue": 0, "critical": 0})
@@ -265,6 +269,18 @@ async def complete_task(db: AsyncSession, task_id: int) -> HealthTask | None:
     task.status = "done"
     task.completed_at = datetime.now(timezone.utc)
     await db.flush()
+    if task.auto_generated and task.task_type in {"medication", "followup"} and task.source_ref:
+        from app.models.health import Medication, Diagnosis
+        kind, _, raw = task.source_ref.partition(":")
+        if kind in {"med", "diagnosis"} and raw.isdigit():
+            source = await db.get(Medication if kind == "med" else Diagnosis, int(raw))
+            if source and source.member_id == task.member_id and (
+                (kind == "med" and source.end_date is None) or (kind == "diagnosis" and source.status == "active")
+            ):
+                days = 90 if kind == "diagnosis" else 1
+                await _add_task(db, task.member_id, task.task_type, task.title,
+                                description=task.description, priority=task.priority, source_ref=task.source_ref,
+                                due_date=task.completed_at.astimezone(timezone(timedelta(hours=8))).date() + timedelta(days=days))
     return task
 
 
@@ -276,3 +292,9 @@ async def dismiss_task(db: AsyncSession, task_id: int) -> HealthTask | None:
     task.dismissed_at = datetime.now(timezone.utc)
     await db.flush()
     return task
+
+async def dismiss_source(db, member_id, source_ref):
+    await db.execute(update(HealthTask).where(
+        HealthTask.member_id == member_id, HealthTask.status == "open",
+        HealthTask.auto_generated.is_(True), HealthTask.source_ref == source_ref
+    ).values(status="dismissed", dismissed_at=datetime.now(timezone.utc)))

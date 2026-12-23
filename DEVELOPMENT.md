@@ -212,3 +212,19 @@ alembic downgrade -1
 - 前端：TypeScript 严格模式，camelCase，组件复用现有 UI 模式
 - 不引入新依赖，除非确有必要
 - 提交信息：`feat:` / `fix:` / `docs:` / `refactor:` / `style:`
+
+## 审计回归
+
+详见 [审计修复与验收记录](docs/audit-fixes.md)。使用 Python 3.12 和 Node 22.18 或以上版本。在 backend 目录的独立虚拟环境运行以下命令。
+
+    python -m pip install -c requirements.lock -r requirements-dev.txt
+    python -m pytest -q
+    python -m alembic upgrade p7d8e9f0a1b2:head --sql
+
+在 frontend 目录运行以下命令。
+
+    npm ci
+    npm test
+    npm run build
+
+真实接口脚本会创建成员并调用服务，仅使用一次性测试环境。测试结束仍应丢弃该环境。

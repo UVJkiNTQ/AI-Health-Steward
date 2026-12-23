@@ -14,7 +14,8 @@ from app.core.config import settings
 
 engine = create_async_engine(
     settings.DATABASE_URL,
-    echo=settings.APP_DEBUG,
+    echo=False,
+    hide_parameters=True,
     pool_pre_ping=True,
 )
 

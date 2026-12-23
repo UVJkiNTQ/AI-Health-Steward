@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
+from app.core.utils import beijing_today
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,7 @@ async def _load_member_info(db: AsyncSession, member_id: int) -> dict[str, Any]:
 
     diag_result = await db.execute(
         select(Diagnosis)
-        .where(Diagnosis.member_id == member_id)
+        .where(Diagnosis.member_id == member_id, Diagnosis.status == "active")
         .order_by(Diagnosis.created_at.desc())
     )
     diagnoses = [d.disease_name for d in diag_result.scalars().all()]
@@ -73,7 +74,7 @@ async def _load_metrics_trend(
     if not metric_names:
         return []
 
-    since = datetime.now() - timedelta(days=days)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
     result = await db.execute(
         select(MetricRecord)
         .where(
@@ -117,7 +118,7 @@ async def _load_metrics_trend(
             "unit": recs[-1].unit or "",
             "records": [
                 {"date": r.measured_at.strftime("%Y-%m-%d"), "value": r.value}
-                for r in recs
+                for r in recs if r.value is not None
             ],
             "reference_lower": ref_lower,
             "reference_upper": ref_upper,
@@ -143,7 +144,7 @@ async def _build_profile_for_prompt(
     # Diagnoses
     diag_result = await db.execute(
         select(Diagnosis)
-        .where(Diagnosis.member_id == member_id)
+        .where(Diagnosis.member_id == member_id, Diagnosis.status == "active")
         .order_by(Diagnosis.created_at.desc())
     )
     diagnoses = [
@@ -153,7 +154,8 @@ async def _build_profile_for_prompt(
 
     # Medications
     med_result = await db.execute(
-        select(Medication).where(Medication.member_id == member_id)
+        select(Medication).where(Medication.member_id == member_id,
+            Medication.end_date.is_(None) | (Medication.end_date >= beijing_today()))
     )
     medications = [
         {"name": m.drug_name, "dosage": m.dosage, "frequency": m.frequency}
@@ -302,12 +304,28 @@ async def generate_visit_prep(
     try:
         result = _parse_json_response(response.content)
     except (json.JSONDecodeError, ValueError) as exc:
-        logger.exception("Failed to parse visit prep JSON: %s", exc)
+        logger.error("Failed to parse visit prep JSON: %s", type(exc).__name__)
         result = {
             "questions": [],
             "checklist": [],
             "summary": response.content[:500] if response.content else "",
         }
+
+    if not isinstance(result, dict):
+        result = {}
+    questions = result.get("questions")
+    result["questions"] = [q for q in questions if isinstance(q, str)] if isinstance(questions, list) else []
+    checklist = result.get("checklist")
+    clean = []
+    for entry in checklist if isinstance(checklist, list) else []:
+        if isinstance(entry, str):
+            entry = {"item": entry}
+        if isinstance(entry, dict) and isinstance(entry.get("item"), str):
+            clean.append({"item": entry["item"], "required": entry.get("required") is True,
+                          "count": entry["count"] if isinstance(entry.get("count"), int) else 0})
+    result["checklist"] = clean
+    if not isinstance(result.get("summary"), str):
+        result["summary"] = "未生成有效摘要，请核对原始记录。"
 
     # 6. Attach metadata (trend data comes from DB, not LLM)
     result["metrics_trend"] = metrics_trend

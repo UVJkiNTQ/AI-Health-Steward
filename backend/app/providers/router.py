@@ -37,16 +37,20 @@ class ModelRouter:
         _s = get_settings()
         self._multimodal = MultimodalAPIProvider(
             base_url=_s.MULTIMODAL_API_BASE,
-            api_key=_s.MULTIMODAL_API_KEY,
+            api_key="" if _s.OFFLINE_MODE else _s.MULTIMODAL_API_KEY,
             model=_s.MULTIMODAL_API_MODEL,
         )
         self._text_api = TextAPIProvider(
             base_url=_s.TEXT_API_BASE,
-            api_key=_s.TEXT_API_KEY,
+            api_key="" if _s.OFFLINE_MODE else _s.TEXT_API_KEY,
             model=_s.TEXT_API_MODEL,
         )
+        from urllib.parse import urlsplit
+        local = _s.LOCAL_LLM_BASE
+        if _s.OFFLINE_MODE and urlsplit(local).hostname not in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}:
+            local = ""
         self._local_llm = LocalLLMProvider(
-            base_url=_s.LOCAL_LLM_BASE,
+            base_url=local,
             model=_s.LOCAL_LLM_MODEL,
         )
 
@@ -75,7 +79,15 @@ class ModelRouter:
 
         Falls back to the other text provider if the priority one is not configured.
         """
-        priority = get_settings().TEXT_PROVIDER_PRIORITY
+        config = get_settings()
+        if config.OFFLINE_MODE:
+            from urllib.parse import urlsplit
+            if urlsplit(config.LOCAL_LLM_BASE).hostname not in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}:
+                raise ProviderNotConfiguredError("离线模式仅允许本机模型")
+            if not self._local_llm.is_configured:
+                raise ProviderNotConfiguredError("离线模式需要本机文字模型")
+            return self._local_llm
+        priority = config.TEXT_PROVIDER_PRIORITY
 
         if priority == "local_llm":
             if self._local_llm.is_configured:

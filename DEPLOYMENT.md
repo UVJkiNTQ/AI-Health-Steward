@@ -1,5 +1,8 @@
 # 部署指南
 
+> 升级前请在 backend/.env 配置 AUTH_TOKEN（可运行 python -c "import secrets; print(secrets.token_urlsafe(32))" 生成），重启后端。留空时无法以管理员身份访问。打开 5173 端口的网页输入令牌，其他设备可使用设置页生成的一次性配对码。退出或关闭标签页后需重新登录。远程访问使用 HTTPS 反向代理到 5173，设置 CORS_ORIGINS 为受信任的完整网页来源，勿公开数据库或后端端口。
+
+
 ## 一、两种部署模式
 
 项目提供两套 Docker Compose 配置，适用于不同场景：
@@ -42,6 +45,7 @@ cp .env.example .env
 # 3. 编辑 .env，至少配置以下项：
 #    MULTIMODAL_API_BASE / MULTIMODAL_API_KEY / MULTIMODAL_API_MODEL  （必选）
 #    TEXT_API_BASE / TEXT_API_KEY / TEXT_API_MODEL                    （推荐）
+#    AUTH_TOKEN
 #    POSTGRES_PASSWORD                                                 （务必修改）
 #    EMBEDDING_MODEL                                                   （可选，用于 RAG 报告检索）
 
@@ -49,7 +53,9 @@ cp .env.example .env
 cp .env backend/.env
 
 # 5. 创建用户数据目录（存放上传的报告等）
-mkdir -p userdata
+mkdir -p userdata uploads
+# Linux
+export STEWARD_UID=$(id -u) STEWARD_GID=$(id -g)
 
 # 6. 构建镜像（首次部署）
 docker compose -f docker-compose.prod.yml build
@@ -60,14 +66,14 @@ docker compose -f docker-compose.prod.yml up -d
 
 # 8. 访问
 # WebUI:  http://localhost:5173
-# API 文档: http://localhost:18000/docs
+# 仅在 APP_DEBUG=true 时提供 http://localhost:18000/docs
 #
-# ⚠️ 若修改了 VITE_PROXY_TARGET 或前端代码，需重新构建前端镜像：
+# ⚠️ 生产环境由 nginx.conf 代理，修改该文件或前端代码后，需重新构建前端镜像：
 #    docker compose -f docker-compose.prod.yml build frontend
 #    docker compose -f docker-compose.prod.yml up -d frontend
 #
 # ⚠️ 端口冲突处理（如群晖 NAS 自带 PostgreSQL 占用 5432）：
-#    修改 docker-compose.prod.yml 中 ports 映射，如 "5433:5432"
+#    修改 docker-compose.prod.yml 中 ports 映射，如 "127.0.0.1:15433:5432"
 #    注意：DATABASE_URL 中仍使用容器内端口 5432，不需要修改
 ```
 
@@ -82,12 +88,14 @@ cd AI-Health-Steward
 
 # 2. 复制环境配置并填写
 cp .env.example .env
-# 编辑 .env，至少配置 MULTIMODAL_API_KEY 和 TEXT_API_KEY
+# 编辑 .env，设置 POSTGRES_PASSWORD 和 AUTH_TOKEN，有需要时再填写模型配置
 
 cp .env backend/.env
 
 # 3. 创建用户数据目录
-mkdir -p userdata
+mkdir -p userdata uploads
+# Linux
+export STEWARD_UID=$(id -u) STEWARD_GID=$(id -g)
 
 # 4. 一键启动（热重载）
 #    后端启动时会自动执行数据库迁移（alembic upgrade head），无需手动操作。
@@ -95,7 +103,7 @@ docker compose up -d
 
 # 5. 访问
 # WebUI: http://localhost:5173
-# API 文档: http://localhost:18000/docs
+# 仅在 APP_DEBUG=true 时提供 http://localhost:18000/docs
 ```
 
 > 开发版挂载宿主机源码到容器，改后端 Python 代码自动重载，改前端 TSX 代码 HMR 即时更新。
@@ -150,7 +158,7 @@ docker compose down -v
 | `LOCAL_LLM_MODEL` | 本地 LLM 模型名称 | 可选 |
 | `TEXT_PROVIDER_PRIORITY` | 文字模型优先级：`text_api` 或 `local_llm` | 默认 text_api |
 | `EMBEDDING_API_BASE` | Embedding API 地址（留空回退到 TEXT_API_BASE） | 可选 |
-| `EMBEDDING_API_KEY` | Embedding API Key（留空回退到 TEXT_API_KEY） | 可选 |
+| `EMBEDDING_API_KEY` | Embedding API Key（仅同地址时允许回退到 TEXT_API_KEY） | 可选 |
 | `EMBEDDING_MODEL` | Embedding 模型名称（用于 RAG 检索） | 可选 |
 
 ### 数据库配置
@@ -161,7 +169,7 @@ docker compose down -v
 | `POSTGRES_PORT` | 5432 | |
 | `POSTGRES_DB` | health_steward | |
 | `POSTGRES_USER` | health | |
-| `POSTGRES_PASSWORD` | changeme | **生产环境务必修改** |
+| `POSTGRES_PASSWORD` | 必填 | **生产环境务必修改** |
 
 ### 应用配置
 
@@ -213,7 +221,7 @@ cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp ../.env .env  # 复制配置
-# 修改 POSTGRES_HOST=localhost
+# 修改 POSTGRES_HOST=localhost，使用 Compose 数据库时设置 POSTGRES_PORT=15432
 alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 
@@ -227,15 +235,16 @@ npm run dev
 
 ## 六、数据备份与恢复
 
-```bash
-# 备份
-docker exec health-steward-db pg_dump -U health health_steward > backup.sql
+先停止前后端写入，备份数据库及 userdata、uploads 和配置文件。以下示例在 Bash 执行，数据库名和用户按实际配置替换。备份含敏感信息，请加密保存。
 
-# 恢复
-docker exec -i health-steward-db psql -U health health_steward < backup.sql
-```
+    set -e
+    docker compose -f docker-compose.prod.yml stop frontend backend
+    docker exec health-steward-db pg_dump -U health -Fc health_steward > backup.dump
+    # 恢复到全新空库，若库名已存在则停止
+    docker exec health-steward-db createdb -U health -T template0 health_restored
+    docker exec -i health-steward-db pg_restore -U health --exit-on-error --single-transaction -d health_restored < backup.dump
 
-上传的原始报告文件存储在 `userdata` 目录中（按 成员/年/月 组织）。
+核对成员、过敏、诊断、家族史和报告数量，恢复同批文件，在 backend/.env 将 POSTGRES_DB 指向通过校验的新库后再启动服务。保留原库以便回退。
 
 ## 七、用户数据存储配置
 

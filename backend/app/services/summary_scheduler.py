@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -101,7 +101,7 @@ def _candidate_periods(
     # Monthly: every 1st in [cutoff, today] triggers the month before it.
     cursor = cutoff.replace(day=1)
     while cursor <= today:
-        if cursor.day == 1:
+        if cursor >= cutoff:
             candidates.append(("monthly", *_previous_month(cursor)))
         cursor = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
 
@@ -140,7 +140,7 @@ async def _summary_exists(
 
 async def run_due_summaries(db_factory: async_sessionmaker) -> int:
     """Generate all due periodic summaries for all members. Returns count created."""
-    due = _candidate_periods(date.today())
+    due = _candidate_periods(datetime.now(timezone(timedelta(hours=8))).date())
     if not due:
         return 0
 
@@ -172,7 +172,7 @@ async def run_due_summaries(db_factory: async_sessionmaker) -> int:
                     )
                 except Exception:  # noqa: BLE001
                     await db.rollback()
-                    logger.exception("auto summary failed member=%s period=%s", member_id, period)
+                    logger.error("auto summary failed member=%s period=%s", member_id, period)
     return created
 
 
@@ -184,5 +184,5 @@ async def scheduler_loop(db_factory: async_sessionmaker, interval: int = CHECK_I
             if n:
                 logger.info("auto-generated %d periodic summary(ies)", n)
         except Exception:  # noqa: BLE001
-            logger.exception("summary scheduler pass failed")
+            logger.error("summary scheduler pass failed")
         await asyncio.sleep(interval)

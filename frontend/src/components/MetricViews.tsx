@@ -14,7 +14,7 @@ export function ExamTimeline({ allRecords, tabLabel }: { allRecords: Record<stri
   const allItems: { record: MetricRecord; lineKey: string; lineLabel: string }[] = []
   for (const [key, records] of Object.entries(allRecords)) {
     const parts = key.split(':')
-    const desc = parts[2] || key
+    const desc = parts.slice(2).join(':') || key
     for (const r of records) {
       allItems.push({ record: r, lineKey: key, lineLabel: desc })
     }
@@ -38,8 +38,8 @@ export function ExamTimeline({ allRecords, tabLabel }: { allRecords: Record<stri
         <div className="space-y-4">
           {allItems.map((item, idx) => {
             const r = item.record
-            const date = new Date(r.measured_at).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
-            const displayValue = r.text_value ?? (r.value > 0 ? r.value : null)
+            const date = new Date(r.measured_at).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric' })
+            const displayValue = r.text_value ?? r.value ?? '未识别'
             return (
               <div key={idx} className="relative flex gap-4 pl-0">
                 <div className="relative z-10 mt-1 h-6 w-6 flex-shrink-0 rounded-full bg-amber-100 flex items-center justify-center">
@@ -53,7 +53,7 @@ export function ExamTimeline({ allRecords, tabLabel }: { allRecords: Record<stri
                     </div>
                     {displayValue != null && <span className="text-sm font-semibold text-slate-700">{displayValue} {r.unit}</span>}
                   </div>
-                  <p className="mt-1 text-sm font-medium text-slate-800">{item.lineLabel}</p>
+                  <p className="mt-1 text-sm font-medium text-slate-800">{item.lineLabel}{r.is_critical ? ' · 危急' : r.is_abnormal ? ' · 异常' : ''}</p>
                   {r.context && <p className="mt-1 text-xs text-slate-500">{r.context}</p>}
                 </div>
               </div>
@@ -80,31 +80,31 @@ export function LabTabContent({ allRecords, tabLabel }: { allRecords: Record<str
   return (
     <div className="space-y-4">
       {tests.map(([key, records]) => {
-        const testName = key.split(':')[2] || key
+        const testName = key.split(':').slice(2).join(':') || key
         const sorted = [...records].sort((a, b) => new Date(a.measured_at).getTime() - new Date(b.measured_at).getTime())
         const latest = sorted[sorted.length - 1]
-        const hasRef = latest.reference_lower != null && latest.reference_upper != null
+        const hasRef = latest.reference_lower != null || latest.reference_upper != null
 
         return (
           <div key={key} className="rounded-card border border-slate-200 bg-white p-5">
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="inline-block h-2.5 w-2.5 rounded-full bg-green-600" />
+                <span className="inline-block h-2.5 w-2.5 rounded-full bg-slate-400" />
                 <h3 className="text-sm font-medium text-slate-700">{testName}</h3>
-                {hasRef && <span className="text-xs text-slate-400">参考: {latest.reference_lower}-{latest.reference_upper} {latest.unit}</span>}
+                {hasRef && <span className="text-xs text-slate-400">参考: {latest.reference_lower == null ? '≤' + latest.reference_upper : latest.reference_upper == null ? '≥' + latest.reference_lower : latest.reference_lower + '–' + latest.reference_upper} {latest.unit}</span>}
               </div>
               <div className="flex items-center gap-2">
                 <span className={`text-lg font-semibold ${latest.is_abnormal ? 'text-amber-600' : 'text-slate-800'}`}>
-                  {latest.value}<span className="ml-1 text-xs text-slate-400">{latest.unit}</span>
+                  {latest.text_value ?? latest.value ?? '未识别'}<span className="ml-1 text-xs text-slate-400">{latest.unit}</span>
                 </span>
-                {latest.is_abnormal && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-600">异常</span>}
+                {latest.is_abnormal && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-600">{latest.is_critical ? '危急' : '异常'}</span>}
               </div>
             </div>
             {sorted.length > 1 ? (
               <ResponsiveContainer width="100%" height={200}>
                 <ComposedChart data={sorted.map(r => ({
-                  time: new Date(r.measured_at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }),
-                  value: r.value,
+                  time: new Date(r.measured_at).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' }),
+                  value: r.text_value ? null : r.value,
                   abnormal: r.is_abnormal,
                 }))} margin={{ top: 5, right: 10, bottom: 5, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#F0F2F5" />
@@ -117,7 +117,7 @@ export function LabTabContent({ allRecords, tabLabel }: { allRecords: Record<str
                   {hasRef && latest.reference_lower != null && (
                     <ReferenceLine y={latest.reference_lower} stroke="#059669" strokeDasharray="3 3" strokeOpacity={0.3} />
                   )}
-                  <Line type="monotone" dataKey="value" name={testName} stroke="#059669" strokeWidth={2} connectNulls
+                  <Line type="monotone" dataKey="value" name={testName} stroke="#059669" strokeWidth={2}
                     dot={(props: { cx?: number; cy?: number; payload?: Record<string, unknown> }) => {
                       const { cx, cy, payload } = props
                       if (cx === undefined || cy === undefined) return <g />

@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { chatApi } from '@/lib/api'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { ChatMessage } from '@/types'
@@ -9,13 +12,16 @@ const RISK_LABELS: Record<string, { label: string; color: string; bg: string }> 
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  query_reports: '已查询报告',
+  assess_scale: '风险测评',
   query_metrics: '已查询健康指标',
   query_profile: '已查询诊断/用药记录',
   query_abnormal: '已查询异常指标',
-  extract_and_save: '已记录健康数据',
+  extract_and_save: '健康记录草稿',
 }
 
 interface ChatBubbleProps {
+  member?: { id: number; name: string }
   message: ChatMessage
   isStreaming?: boolean
   onVisitPrep?: (complaint: string) => void
@@ -24,7 +30,7 @@ interface ChatBubbleProps {
   onProactivePostpone?: (messageId: number, days: number) => void
 }
 
-export default function ChatBubble({ message, isStreaming, onVisitPrep, onProactiveReply, onProactiveDismiss, onProactivePostpone }: ChatBubbleProps) {
+export default function ChatBubble({ member, message, isStreaming, onVisitPrep, onProactiveReply, onProactiveDismiss, onProactivePostpone }: ChatBubbleProps) {
   const isUser = message.role === 'user'
   const risk = message.risk_level ? RISK_LABELS[message.risk_level] : null
   const isProactive = message.isProactive
@@ -86,12 +92,13 @@ export default function ChatBubble({ message, isStreaming, onVisitPrep, onProact
                 className="inline-flex items-center rounded-full bg-primary-light px-2 py-0.5 text-xs text-primary"
               >
                 <span className="material-symbols-rounded text-xs mr-1">check_circle</span>
-                {TOOL_LABELS[tc.name] || tc.name}
+                {(tc.result as { error?: string })?.error ? '操作失败' : TOOL_LABELS[tc.name] || tc.name}
               </span>
             ))}
           </div>
         )}
 
+        {!isUser && member && message.tool_calls && <Draft member={member} message={message} />}
         {/* Message content */}
         <div className={`text-sm leading-relaxed ${isUser ? 'text-white' : 'text-slate-800'}`}>
           {isUser ? (
@@ -182,4 +189,28 @@ export default function ChatBubble({ message, isStreaming, onVisitPrep, onProact
       </div>
     </div>
   )
+}
+
+function Draft({ member, message }: { member: { id: number; name: string }; message: ChatMessage }) {
+  const [state, setState] = useState('')
+  const client = useQueryClient()
+  const calls = message.tool_calls?.filter(tc => {
+    const result = tc.result as { pending?: boolean; member_id?: number }
+    return tc.name === 'extract_and_save' && result?.pending && result.member_id === member.id
+  })
+  const draft = (calls?.[0]?.result as { draft_id?: string })?.draft_id
+  const items = [...new Set(calls?.map(tc => tc.arguments || ''))]
+  if (!items.length || !draft) return null
+  return <div className="mb-3 rounded border p-3 text-sm">
+    <strong>请核对归属和内容 · {member.name}</strong>
+    {items.map((item, i) => <pre key={i} className="whitespace-pre-wrap break-all">{item}</pre>)}
+    <button className="mt-2 text-teal-700" disabled={state === '已保存' || state === '保存中'} onClick={async () => {
+      setState('保存中')
+      try {
+        await chatApi.confirmDraft(member.id, draft, items.map(item => JSON.parse(item)))
+        setState('已保存')
+        void client.invalidateQueries()
+      } catch (e) { setState('保存失败，请核对后重试 ' + String(e)) }
+    }}>{state || '确认全部入档'}</button>
+  </div>
 }

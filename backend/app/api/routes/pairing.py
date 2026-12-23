@@ -14,11 +14,11 @@ import hashlib
 import logging
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,9 +92,9 @@ def _clear_failed_attempts(ip: str) -> None:
 # ---- Request/Response models ----
 
 class PairingCodeRequest(BaseModel):
-    device_name: Optional[str] = None
+    device_name: Optional[str] = Field(None, max_length=128)
     member_id: Optional[int] = None
-    role: str = "admin"  # admin | viewer | limited
+    role: str = Field("admin", pattern="^(admin|viewer)$")
 
 
 class PairingCodeResponse(BaseModel):
@@ -104,8 +104,8 @@ class PairingCodeResponse(BaseModel):
 
 class RedeemRequest(BaseModel):
     code: str
-    device_name: Optional[str] = None
-    platform: Optional[str] = None  # ios | android | web
+    device_name: Optional[str] = Field(None, max_length=128)
+    platform: Optional[str] = Field(None, max_length=16)  # ios | android | web
 
 
 class RedeemResponse(BaseModel):
@@ -140,6 +140,8 @@ async def generate_pairing_code(
     _: None = Depends(require_admin),
 ) -> PairingCodeResponse:
     """Generate a one-time pairing code (admin/local only)."""
+    if req.member_id is not None:
+        raise HTTPException(422, "暂不支持单成员授权")
     _cleanup_expired_codes()
 
     code = _generate_pairing_code()
@@ -150,7 +152,7 @@ async def generate_pairing_code(
         "created_at": time.time(),
     }
 
-    logger.info("Generated pairing code for device_name=%s", req.device_name)
+    logger.info("Generated pairing code")
     return PairingCodeResponse(code=code, expires_in=CODE_TTL_SECONDS)
 
 
@@ -200,9 +202,10 @@ async def redeem_pairing_code(
         token_ttl=TOKEN_TTL_SECONDS,
     )
     db.add(device)
-    await db.flush()
+    await db.commit()
+    _invalidate_pairing_cache()
 
-    logger.info("Device paired: id=%s name=%s role=%s", device.id, device_name, device.role)
+    logger.info("Device paired: id=%s role=%s", device.id, device.role)
     return RedeemResponse(
         token=token,
         expires_in=TOKEN_TTL_SECONDS,
@@ -232,7 +235,7 @@ async def get_device_info(
     token_hash = _hash_token(token)
 
     result = await db.execute(
-        select(PairedDevice).where(
+        select(PairedDevice).with_for_update().where(
             PairedDevice.token_hash == token_hash,
             PairedDevice.is_revoked.is_(False),
         )
@@ -273,11 +276,14 @@ async def get_device_info(
             update(PairedDevice)
             .where(PairedDevice.id == device.id)
             .values(
+                previous_hash=token_hash,
+                previous_until=now + timedelta(seconds=30),
                 token_hash=new_hash,
                 token_issued_at=now,
             )
         )
         logger.info("Token renewed for device id=%s", device.id)
+        await db.commit()
         _invalidate_pairing_cache()  # Invalidate old token immediately
         return RenewResponse(token=new_token, expires_in=device.token_ttl)
 
@@ -324,8 +330,9 @@ async def revoke_device(
         raise HTTPException(status_code=404, detail="设备不存在")
 
     device.is_revoked = True
+    await db.commit()
     _invalidate_pairing_cache()  # Immediately invalidate cached tokens
-    logger.info("Device revoked: id=%s name=%s", device.id, device.device_name)
+    logger.info("Device revoked: id=%s", device.id)
     return {"status": "revoked", "device_id": device_id}
 
 
@@ -345,7 +352,7 @@ async def verify_token(
     token_hash = _hash_token(token)
 
     result = await db.execute(
-        select(PairedDevice).where(
+        select(PairedDevice).with_for_update().where(
             PairedDevice.token_hash == token_hash,
             PairedDevice.is_revoked.is_(False),
         )

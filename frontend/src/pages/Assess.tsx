@@ -12,6 +12,7 @@ const RISK_STYLE: Record<string, string> = {
   moderate: 'bg-amber-50 text-amber-700 border-amber-200',
   moderately_severe: 'bg-orange-50 text-orange-700 border-orange-200',
   severe: 'bg-red-50 text-red-700 border-red-200',
+  critical: 'bg-red-50 text-red-800 border-red-400',
   high: 'bg-red-50 text-red-700 border-red-200',
 }
 
@@ -95,6 +96,7 @@ function ScaleCard({ detail, memberId }: { detail: ScaleDetail; memberId: number
             </div>
           ))}
 
+          {submitMutation.error && <p role="alert" className="text-red-700">{submitMutation.error.message}</p>}
           <button
             onClick={() => submitMutation.mutate()}
             disabled={!allAnswered || submitMutation.isPending}

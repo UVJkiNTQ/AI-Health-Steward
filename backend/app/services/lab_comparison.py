@@ -218,6 +218,8 @@ def has_result(record: MetricRecord, notes: Mapping[datetime, ReportNotes]) -> b
     low result and a drop of 100%.
     """
     text = None if record.text_value is None else record.text_value.strip()
+    if record.value is None and not text:
+        return False
     if text in ("", "null"):
         return False
     if record.value != 0 or text not in (None, "None"):

@@ -8,7 +8,10 @@ from typing import Any
 def generate_candidates(profile: dict[str, Any]) -> dict[str, Any]:
     """Run deterministic rules on health profile, return structured candidates + exclusions."""
     basic = profile.get("基本信息", {})
-    age = basic.get("age") or 0
+    age = basic.get("age")
+    if age is None or age < 18:
+        return {"candidates": {}, "excluded": [], "recent_exams_deduped": [],
+                "notice": "请先补充出生日期" if age is None else "成人筛查规则不适用于未成年人，请咨询儿科医生"}
     sex = basic.get("sex", "")
     lifestyle = profile.get("生活方式", {})
     medical = profile.get("既往史与现病史", {}).get("medical_history", [])
@@ -112,23 +115,29 @@ def generate_candidates(profile: dict[str, Any]) -> dict[str, Any]:
     # --- Contraindication filtering ---
     excluded: list[dict[str, str]] = []
     if special.get("is_pregnant") in ("yes", True) or special.get("is_preparing_pregnancy") in ("yes", True):
-        for iid in ["ldct", "bone_density", "coronary_ct"]:
+        for iid in ["ldct", "bone_density", "coronary_ct", "mammography"]:
             if iid in added:
                 excluded.append({"item": iid, "reason": "孕期禁放射性检查"})
                 del added[iid]
-    if special.get("contrast_allergy") in ("yes", True):
+    if special.get("has_sexual_history") in ("no", False):
+        for iid in ("gynecology", "tct", "hpv"):
+            if added.pop(iid, None):
+                excluded.append({"item": iid, "reason": "需医生个体评估"})
+    egfr = special.get("eGFR")
+    if (special.get("contrast_allergy") in ("yes", True) or special.get("has_heart_failure") in ("yes", True)
+            or (egfr is not None and float(egfr) < 30)):
         for iid in ["coronary_ct"]:
             if iid in added:
-                excluded.append({"item": iid, "reason": "造影剂过敏"})
+                excluded.append({"item": iid, "reason": "请医生评估造影风险"})
                 del added[iid]
     if special.get("has_pacemaker") in ("yes", True) or special.get("has_metal_implant") in ("yes", True):
         if "brain_mri" in added:
             excluded.append({"item": "brain_mri", "reason": "起搏器/金属植入禁MRI"})
             del added["brain_mri"]
-    if special.get("on_anticoagulant") in ("yes", True) or special.get("has_coagulopathy") in ("yes", True):
+    if any(special.get(key) in ("yes", True) for key in ("on_anticoagulant", "has_coagulopathy", "has_heart_failure")):
         for iid in ["colonoscopy", "gastroscopy"]:
             if iid in added:
-                excluded.append({"item": iid, "reason": "抗凝/凝血障碍禁有创操作"})
+                excluded.append({"item": iid, "reason": "内镜检查需医生评估"})
                 del added[iid]
     if special.get("claustrophobia") in ("yes", True):
         if "brain_mri" in added:
@@ -164,22 +173,3 @@ def generate_candidates(profile: dict[str, Any]) -> dict[str, Any]:
         "excluded": excluded,
         "recent_exams_deduped": deduped,
     }
-
-
-if __name__ == "__main__":
-    # ponytail: smoke test — verify rules run without error
-    test_profile = {
-        "基本信息": {"age": 55, "sex": "男"},
-        "生活方式": {"smoking": {"status": "吸烟中"}},
-        "既往史与现病史": {"medical_history": [{"disease_name": "高血压"}]},
-        "家族史": {"family_history": [{"disease_name": "肺癌"}]},
-        "近期检查记录": {"recent_exams": []},
-        "特殊状态": {},
-    }
-    result = generate_candidates(test_profile)
-    assert "candidates" in result
-    assert "ldct" in result["candidates"]
-    assert "lung_func" in result["candidates"]
-    assert "abpm" in result["candidates"]
-    assert len(result["excluded"]) == 0
-    print(f"OK: {len(result['candidates'])} candidates, {len(result['excluded'])} excluded")

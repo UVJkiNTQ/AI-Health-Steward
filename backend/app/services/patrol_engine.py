@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+from app.core.utils import beijing_today, compute_age
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -121,32 +122,43 @@ async def _build_member_snapshot(db: AsyncSession, member_id: int) -> str:
         return ""
 
     lines: list[str] = []
-    lines.append(f"=== 成员画像快照: {member.name} ===")
-    lines.append(f"性别: {member.gender}, 年龄: {(date.today() - member.birth_date).days // 365 if member.birth_date else '未知'}岁")
+    lines.append("=== 成员画像快照 ===")
+    lines.append(f"性别: {member.gender}, 年龄: {compute_age(member.birth_date) if member.birth_date else '未知'}岁")
 
     # Recent metrics (last 30 days, max 10 per metric)
     since = datetime.now(timezone.utc) - timedelta(days=30)
-    metric_rows = (
-        await db.execute(
-            select(MetricRecord)
-            .where(MetricRecord.member_id == member_id, MetricRecord.measured_at >= since)
-            .order_by(MetricRecord.measured_at.desc())
-            .limit(50)
-        )
-    ).scalars().all()
+    from sqlalchemy import func
+    ranked = select(MetricRecord.id, func.row_number().over(
+        partition_by=MetricRecord.metric_name,
+        order_by=(MetricRecord.measured_at.desc(), MetricRecord.id.desc())
+    ).label("position")).where(
+        MetricRecord.member_id == member_id, MetricRecord.measured_at >= since
+    ).subquery()
+    metric_rows = (await db.execute(
+        select(MetricRecord).join(ranked, MetricRecord.id == ranked.c.id)
+        .where(ranked.c.position <= 10)
+        .order_by(ranked.c.position, MetricRecord.is_critical.desc(),
+                  MetricRecord.is_abnormal.desc(), MetricRecord.measured_at.desc())
+        .limit(200)
+    )).scalars().all()
     if metric_rows:
         lines.append("\n--- 近期指标 (近30天) ---")
         by_name: dict[str, list[MetricRecord]] = {}
         for m in metric_rows:
             by_name.setdefault(m.metric_name, []).append(m)
         for name, records in by_name.items():
-            vals = [f"{r.value}{r.unit or ''}" for r in records[:10]]
+            vals = []
+            for r in reversed(records[:10]):
+                flag = "危急" if r.is_critical else "异常" if r.is_abnormal else ""
+                value = r.text_value or (r.value if r.value is not None else "未识别")
+                stamp = r.measured_at.astimezone(timezone(timedelta(hours=8)))
+                vals.append(f"{stamp:%m-%d %H:%M} {value}{r.unit or ''}{flag}")
             lines.append(f"  {name}: {' → '.join(vals)}")
 
     # Active diagnoses
     diag_rows = (
         await db.execute(
-            select(Diagnosis).where(Diagnosis.member_id == member_id).limit(20)
+            select(Diagnosis).where(Diagnosis.member_id == member_id, Diagnosis.status == "active").limit(20)
         )
     ).scalars().all()
     if diag_rows:
@@ -157,7 +169,9 @@ async def _build_member_snapshot(db: AsyncSession, member_id: int) -> str:
     # Medications
     med_rows = (
         await db.execute(
-            select(Medication).where(Medication.member_id == member_id).limit(20)
+            select(Medication).where(Medication.member_id == member_id,
+                Medication.end_date.is_(None) | (Medication.end_date >= beijing_today()),
+                Medication.start_date.is_(None) | (Medication.start_date <= beijing_today())).limit(20)
         )
     ).scalars().all()
     if med_rows:
@@ -215,27 +229,6 @@ async def _build_member_snapshot(db: AsyncSession, member_id: int) -> str:
         for content, created in recent_proactive:
             lines.append(f"  [{created.strftime('%m-%d')}] {content[:80]}...")
 
-    # Recent chat (last 5 messages, for context)
-    recent_chat = (
-        await db.execute(
-            select(ChatMessage.role, ChatMessage.content)
-            .where(
-                ChatMessage.member_id == member_id,
-                ChatMessage.source == "webui",
-            )
-            .order_by(ChatMessage.id.desc())
-            .limit(5)
-        )
-    ).all()
-    if recent_chat:
-        lines.append("\n--- 最近对话 (最近5条) ---")
-        for role, content in reversed(recent_chat):
-            lines.append(f"  {role}: {content[:100]}...")
-
-    # Long-term memory
-    if member.memory_summary:
-        lines.append(f"\n--- 长期记忆摘要 ---\n  {member.memory_summary[:500]}")
-
     return "\n".join(lines)
 
 
@@ -245,7 +238,7 @@ def _rule_layer_scan(snapshot: str) -> dict[str, Any]:
     Returns a dict with 'has_critical' and 'hints' for the AI layer.
     """
     hints: list[str] = []
-    has_critical = False
+    has_critical = "危急" in snapshot
 
     # Check critical thresholds in the snapshot text
     # This is a simple text scan; the LLM does the real analysis
@@ -278,13 +271,14 @@ async def _check_frequency_limit(
                 ChatMessage.member_id == member_id,
                 ChatMessage.source == "proactive",
                 ChatMessage.created_at >= since,
+                ChatMessage.metadata_json.contains(json.dumps({"priority": priority})[1:-1]),
             )
         )
     ).scalar_one()
 
     # For normal priority, allow 1 per day
     # For high priority, allow 1 per week
-    max_count = 1 if priority in ("high", "normal") else 0
+    max_count = 1 if priority in _FREQUENCY_LIMITS else 0
     return count < max_count
 
 
@@ -299,6 +293,28 @@ async def patrol_member(
     :param trigger: "scheduled" | "event:new_report" | "event:abnormal_metric" | "event:task_due"
     :return: dict with should_push, message, priority, task_updates or None
     """
+    # Derive urgent alerts from the latest structured readings, independently of model output.
+    latest = (await db.execute(
+        select(MetricRecord).where(MetricRecord.member_id == member_id)
+        .distinct(MetricRecord.metric_name)
+        .order_by(MetricRecord.metric_name, MetricRecord.measured_at.desc(), MetricRecord.id.desc())
+    )).scalars().all()
+    urgent = [row for row in latest if row.is_critical]
+    if urgent:
+        marker = "critical:" + ",".join(str(row.id) for row in urgent)
+        prior = (await db.execute(select(ChatMessage.id).where(
+            ChatMessage.member_id == member_id, ChatMessage.source == "proactive",
+            ChatMessage.metadata_json.contains('"' + marker + '"'),
+        ).limit(1))).scalar_one_or_none()
+        if prior is None:
+            from app.core.utils import metric_label
+            names = "、".join(metric_label(row.metric_name) for row in urgent)
+            message = f"最新记录含危急标记：{names}。请核对测量时间及原报告，尽快就医复查。"
+            db.add(ChatMessage(member_id=member_id, role="assistant", source="proactive",
+                message_type="proactive", content=message,
+                metadata_json=json.dumps({"priority": "critical", "patrol_id": marker})))
+            await db.commit()
+            return {"should_push": True, "message": message, "priority": "critical"}
     snapshot = await _build_member_snapshot(db, member_id)
     if not snapshot:
         return None
@@ -340,16 +356,19 @@ async def patrol_member(
 
         result = json.loads(raw)
     except json.JSONDecodeError:
-        logger.warning("Patrol LLM returned non-JSON for member %s: %s", member_id, raw[:200])
+        logger.warning("Patrol model returned invalid JSON")
         return None
     except Exception:  # noqa: BLE001
-        logger.exception("Patrol LLM call failed for member %s", member_id)
+        logger.error("Patrol LLM call failed for member %s", member_id)
         return None
 
-    if not result.get("should_push", False):
+    if not isinstance(result, dict) or result.get("should_push") is not True:
         return {"should_push": False, "trigger": trigger, "member_id": member_id}
 
-    priority = result.get("priority", "normal")
+    priority = str(result.get("priority", "normal")).strip().lower()
+    priority = {"紧急": "critical", "高": "high", "普通": "normal"}.get(priority, priority)
+    if priority not in _FREQUENCY_LIMITS:
+        priority = "normal"
 
     # Frequency limit check
     if not await _check_frequency_limit(db, member_id, priority):
@@ -435,9 +454,9 @@ async def run_scheduled_patrol(db_factory: async_sessionmaker) -> int:
                 result = await patrol_member(db, router, member_id, trigger="scheduled")
                 if result and result.get("should_push"):
                     pushes += 1
-                    logger.info("Patrol push for member %s: %s", member_id, result.get("message", "")[:80])
+                    logger.info("Patrol push completed")
             except Exception:  # noqa: BLE001
-                logger.exception("Patrol failed for member %s", member_id)
+                logger.error("Patrol failed for member %s", member_id)
                 await db.rollback()
 
     return pushes
@@ -452,7 +471,7 @@ async def patrol_loop(db_factory: async_sessionmaker) -> None:
             if n:
                 logger.info("Patrol pass: pushed %d proactive message(s)", n)
         except Exception:  # noqa: BLE001
-            logger.exception("Patrol loop pass failed")
+            logger.error("Patrol loop pass failed")
 
         import asyncio
         await asyncio.sleep(PATROL_INTERVAL_SECONDS)

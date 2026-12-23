@@ -39,6 +39,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
   const [pendingRedact, setPendingRedact] = useState<{ file: File; memberId: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const [reportDate, setReportDate] = useState('')
   // Selection state
   const extraction = currentReport?.extraction || null
   const [selectedMetrics, setSelectedMetrics] = useState<Set<number>>(new Set())
@@ -50,6 +51,8 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
   // Initialize selections when extraction becomes available
   useEffect(() => {
     if (extraction) {
+      setReportDate((extraction.report_date ?? '').split('T')[0].replace(/[年/月.]/g, '-').replace('日', '')
+        .split('-').map(n => n.padStart(2, '0')).join('-'))
       setSelectedMetrics(new Set(extraction.metrics.map((_, i) => i)))
       setSelectedDiagnoses(new Set(extraction.diagnoses.map((_, i) => i)))
       setSelectedMedications(new Set(extraction.medications.map((_, i) => i)))
@@ -72,7 +75,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
     mutationFn: (memberId: number) => {
       if (!currentReport || !extraction) throw new Error('no extraction')
       return reportsApi.confirm(memberId, currentReport.id, {
-        extraction,
+        extraction: { ...extraction, report_date: reportDate },
         keep_metric_indices: [...selectedMetrics],
         keep_diagnosis_indices: [...selectedDiagnoses],
         keep_medication_indices: [...selectedMedications],
@@ -123,12 +126,12 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
   return (
     <>
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-0" onClick={onClose}>
-      <div className="max-h-[90vh] w-[calc(100vw-1.5rem)] max-w-[600px] overflow-y-auto rounded-card bg-white p-4 shadow-lg sm:p-6" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label="核对报告" className="max-h-[90vh] w-[calc(100vw-1.5rem)] max-w-[600px] overflow-y-auto rounded-card bg-white p-4 shadow-lg sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-medium text-slate-800">
             {isArchived ? '报告详情' : currentReport ? '确认入档' : '报告导入'}
           </h2>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-600">
+          <button aria-label="关闭" onClick={onClose} className="text-slate-400 hover:text-slate-600">
             <span className="material-symbols-rounded">close</span>
           </button>
         </div>
@@ -162,6 +165,9 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
         {currentReport && extraction && (
           <div className="space-y-4">
             {/* Report meta */}
+            {!isArchived && <label className="block py-2 text-sm">报告日期（必填）
+              <input type="date" className="rounded border p-2" value={reportDate} onChange={e => setReportDate(e.target.value)} />
+            </label>}
             {(extraction.report_type || extraction.report_date || extraction.summary) && (
               <div className="rounded-field bg-slate-50 p-3">
                 {extraction.report_type && <p className="text-sm font-medium text-slate-700">{extraction.report_type}</p>}
@@ -176,10 +182,10 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
                 <span className="material-symbols-rounded text-blue-500 text-lg">person_search</span>
                 <span className="text-sm text-slate-600">
                   识别到姓名: <span className="font-medium text-slate-800">{extraction.patient_name}</span>
-                  {matchedMember ? (
-                    <span className="ml-2 text-green-600">✓ 匹配到家庭成员「{matchedMember.name}」</span>
+                  {matchedMember && matchedMember.id === currentReport?.member_id ? (
+                    <span className="ml-2 text-slate-600">姓名对应「{matchedMember.name}」，请核对当前成员</span>
                   ) : (
-                    <span className="ml-2 text-amber-600">未匹配到家庭成员，将归入当前成员</span>
+                    <span className="ml-2 text-amber-600">姓名与目标成员不符，请核对后重新上传</span>
                   )}
                 </span>
               </div>
@@ -204,8 +210,8 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
                     key={i}
                     checked={selectedMetrics.has(i)}
                     onToggle={() => !isArchived && toggle(selectedMetrics, i, setSelectedMetrics)}
-                    label={METRIC_LABELS[m.metric_name] || m.label}
-                    value={`${m.value} ${m.unit || ''}`}
+                    label={[METRIC_LABELS[m.metric_name] || m.label, m.measured_at].filter(Boolean).join(' · ')}
+                    value={`${m.value ?? '未识别'} ${m.unit || ''}`}
                     badge={m.is_abnormal ? { text: '异常', color: 'amber' } : undefined}
                     sub={m.reference_lower != null && m.reference_upper != null ? `参考: ${m.reference_lower}-${m.reference_upper}` : undefined}
                     readonly={isArchived}
@@ -255,8 +261,8 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
                     key={i}
                     checked={selectedLabTests.has(i)}
                     onToggle={() => !isArchived && toggle(selectedLabTests, i, setSelectedLabTests)}
-                    label={m.test_name}
-                    value={`${m.value} ${m.unit || ''}`}
+                    label={[m.test_name, m.measured_at, m.is_critical && '危急'].filter(Boolean).join(' · ')}
+                    value={`${m.value ?? '未识别'} ${m.unit || ''}`}
                     sub={m.report_name}
                     badge={m.is_abnormal ? { text: '异常', color: 'amber' } : undefined}
                     readonly={isArchived}
@@ -273,7 +279,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
                     key={i}
                     checked={selectedExamFindings.has(i)}
                     onToggle={() => !isArchived && toggle(selectedExamFindings, i, setSelectedExamFindings)}
-                    label={m.finding_desc}
+                    label={[m.finding_desc, m.measured_at, m.is_critical && '危急'].filter(Boolean).join(' · ')}
                     value={m.value_num != null ? `${m.value_num} ${m.unit || ''}` : undefined}
                     sub={m.conclusion || undefined}
                     badge={{ text: m.finding_category, color: 'amber' }}
@@ -357,14 +363,11 @@ function CheckRow({ checked, onToggle, label, value, badge, sub, readonly }: {
   readonly?: boolean
 }) {
   return (
-    <div
-      onClick={readonly ? undefined : onToggle}
+    <label
       className={`flex items-center gap-3 rounded-field border px-3 py-2 transition ${readonly ? 'cursor-default border-slate-100 bg-slate-50' : 'cursor-pointer'} ${checked && !readonly ? 'border-primary bg-primary-light/30' : 'border-slate-100 bg-slate-50'}`}
     >
       {!readonly && (
-        <span className={`material-symbols-rounded text-lg ${checked ? 'text-primary' : 'text-slate-300'}`}>
-          {checked ? 'check_box' : 'check_box_outline_blank'}
-        </span>
+        <input type="checkbox" checked={checked} onChange={onToggle} aria-label={label} />
       )}
       <div className="flex-1">
         <div className="flex items-center gap-2">
@@ -378,6 +381,6 @@ function CheckRow({ checked, onToggle, label, value, badge, sub, readonly }: {
         </div>
         {sub && <p className="text-xs text-slate-400">{sub}</p>}
       </div>
-    </div>
+    </label>
   )
 }

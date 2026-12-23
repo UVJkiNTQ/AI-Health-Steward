@@ -7,9 +7,9 @@ import {
   Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine, ComposedChart,
 } from 'recharts'
-import { membersApi, metricsApi, ApiError } from '@/lib/api'
+import { metricsApi, ApiError } from '@/lib/api'
 import { useMemberStore } from '@/stores/memberStore'
-import type { MetricRecord, SourceType } from '@/types'
+import type { MetricRecord } from '@/types'
 
 // ---- Metric line config ----
 interface MetricLine {
@@ -18,8 +18,6 @@ interface MetricLine {
   refLower: number
   refUpper: number
   color: string
-  warningUpper: number
-  criticalUpper: number
   isLowerAbnormal?: boolean
   contextOptions?: string[]  // predefined context choices for this metric
   contextLabel?: string  // label for the context field, default "备注"
@@ -40,7 +38,7 @@ interface DynamicTab {
   label: string
   unit: string
   color?: string
-  lines: { key: string; label: string; refLower: number; refUpper: number; color: string; warningUpper: number; criticalUpper: number; isLowerAbnormal?: boolean; contextOptions?: string[]; contextLabel?: string }[]
+  lines: { key: string; label: string; refLower: number; refUpper: number; color: string; isLowerAbnormal?: boolean; contextOptions?: string[]; contextLabel?: string }[]
   bmiConfig?: { refLower: number; refUpper: number; warningUpper: number; label: string }
   mergeLines?: boolean
   groupInput?: boolean
@@ -50,30 +48,30 @@ const METRIC_TABS: MetricTab[] = [
   {
     label: '血压', unit: 'mmHg', color: '#3363FF', groupInput: true,
     lines: [
-      { key: 'systolic_blood_pressure', label: '收缩压', refLower: 90, refUpper: 120, color: '#3363FF', warningUpper: 139, criticalUpper: 180, contextLabel: '测量姿势', contextOptions: ['坐位', '卧位', '站立位'] },
-      { key: 'diastolic_blood_pressure', label: '舒张压', refLower: 60, refUpper: 80, color: '#5580FF', warningUpper: 89, criticalUpper: 110, contextLabel: '测量姿势', contextOptions: ['坐位', '卧位', '站立位'] },
+      { key: 'systolic_blood_pressure', label: '收缩压', refLower: 90, refUpper: 140, color: '#3363FF', contextLabel: '测量姿势', contextOptions: ['坐位', '卧位', '站立位'] },
+      { key: 'diastolic_blood_pressure', label: '舒张压', refLower: 60, refUpper: 90, color: '#5580FF', contextLabel: '测量姿势', contextOptions: ['坐位', '卧位', '站立位'] },
     ],
   },
   {
-    label: '血糖', unit: 'mmol/L', color: '#0891B2', mergeLines: true,
+    label: '血糖', unit: 'mmol/L', color: '#0891B2', mergeLines: false,
     lines: [
-      { key: 'fasting_glucose', label: '空腹血糖', refLower: 3.9, refUpper: 6.1, color: '#0891B2', warningUpper: 7.0, criticalUpper: 11.1 },
-      { key: 'postmeal_glucose', label: '餐后2h血糖', refLower: 3.9, refUpper: 7.8, color: '#22D3EE', warningUpper: 11.1, criticalUpper: 16.7 },
-      { key: 'random_glucose', label: '随机血糖', refLower: 3.9, refUpper: 11.1, color: '#06B6D4', warningUpper: 11.1, criticalUpper: 16.7 },
-      { key: 'postmeal_1h_glucose', label: '餐后1h血糖', refLower: 3.9, refUpper: 8.9, color: '#14B8A6', warningUpper: 11.1, criticalUpper: 16.7 },
-      { key: 'bedtime_glucose', label: '睡前血糖', refLower: 3.9, refUpper: 8.0, color: '#0EA5E9', warningUpper: 10.0, criticalUpper: 16.7 },
+      { key: 'fasting_glucose', label: '空腹血糖', refLower: 3.9, refUpper: 6.1, color: '#0891B2' },
+      { key: 'postmeal_glucose', label: '餐后2h血糖', refLower: 3.9, refUpper: 7.8, color: '#22D3EE' },
+      { key: 'random_glucose', label: '随机血糖', refLower: 3.9, refUpper: 11.1, color: '#06B6D4' },
+      { key: 'postmeal_1h_glucose', label: '餐后1h血糖', refLower: 3.9, refUpper: 8.9, color: '#14B8A6' },
+      { key: 'bedtime_glucose', label: '睡前血糖', refLower: 3.9, refUpper: 8.0, color: '#0EA5E9' },
     ],
   },
   {
     label: '心率', unit: 'bpm', color: '#E6A23C',
     lines: [
-      { key: 'heart_rate', label: '心率', refLower: 60, refUpper: 100, color: '#E6A23C', warningUpper: 0, criticalUpper: 0, contextLabel: '测量状态', contextOptions: ['静息', '运动后', '睡眠中'] },
+      { key: 'heart_rate', label: '心率', refLower: 60, refUpper: 100, color: '#E6A23C', contextLabel: '测量状态', contextOptions: ['静息', '运动后', '睡眠中'] },
     ],
   },
   {
     label: '体重/BMI', unit: 'kg', color: '#F56C6C',
     lines: [
-      { key: 'weight', label: '体重', refLower: 0, refUpper: 0, color: '#F56C6C', warningUpper: 0, criticalUpper: 0 },
+      { key: 'weight', label: '体重', refLower: 0, refUpper: 0, color: '#F56C6C' },
     ],
     bmiConfig: { refLower: 18.5, refUpper: 24.0, warningUpper: 28.0, label: 'BMI' },
   },
@@ -112,10 +110,13 @@ export default function MetricInput() {
   // Reset tab index on member switch so dynamic tabs never point out-of-bounds.
   useEffect(() => {
     setActiveTab(0)
+    setEditRecord(null)
+    setShowAddModal(false)
+    setShowReportModal(false)
   }, [currentMemberId])
 
   // Fetch all metrics for dynamic tabs
-  const { data: allMemberMetrics = [] } = useQuery({
+  const { data: allMemberMetrics = [], isLoading, isError: metricsError } = useQuery({
     queryKey: ['metrics', currentMemberId, 'all'],
     queryFn: () => metricsApi.list(Number(currentMemberId)),
     enabled: !!currentMemberId,
@@ -123,20 +124,20 @@ export default function MetricInput() {
 
   // Build dynamic tabs: lab:* grouped by report_name, exam:* grouped by category
   const dynamicTabs = useMemo(() => {
-    const labReports: Record<string, string[]> = {}  // report_name -> test_names
-    const examCategories: Record<string, string[]> = {}  // category -> items
+    const labReports: Record<string, string[]> = Object.create(null)  // report_name -> test_names
+    const examCategories: Record<string, string[]> = Object.create(null)  // category -> items
     const extraNames = new Set<string>()
     for (const r of allMemberMetrics) {
       if (r.metric_name.startsWith('lab:')) {
         const parts = r.metric_name.split(':')
         const reportName = parts[1] || '检验报告'
-        const testName = parts[2] || '指标'
+        const testName = parts.slice(2).join(':') || '指标'
         if (!labReports[reportName]) labReports[reportName] = []
         if (!labReports[reportName].includes(testName)) labReports[reportName].push(testName)
       } else if (r.metric_name.startsWith('exam:')) {
         const parts = r.metric_name.split(':')
         const category = parts[1] || '检查发现'
-        const item = parts[2] || '结果'
+        const item = parts.slice(2).join(':') || '结果'
         if (!examCategories[category]) examCategories[category] = []
         if (!examCategories[category].includes(item)) examCategories[category].push(item)
       } else if (
@@ -155,7 +156,7 @@ export default function MetricInput() {
         lines: testNames.map(tn => ({
           key: `lab:${reportName}:${tn}`,
           label: tn,
-          refLower: 0, refUpper: 0, color: '#059669', warningUpper: 0, criticalUpper: 0,
+          refLower: 0, refUpper: 0, color: '#059669',
         })),
       })
     }
@@ -167,7 +168,7 @@ export default function MetricInput() {
         lines: items.map(item => ({
           key: `exam:${category}:${item}`,
           label: item,
-          refLower: 0, refUpper: 0, color: '#E6A23C', warningUpper: 0, criticalUpper: 0,
+          refLower: 0, refUpper: 0, color: '#E6A23C',
         })),
       })
     }
@@ -179,7 +180,7 @@ export default function MetricInput() {
         lines: [...extraNames].sort().map((name) => ({
           key: name,
           label: name,
-          refLower: 0, refUpper: 0, color: '#64748B', warningUpper: 0, criticalUpper: 0,
+          refLower: 0, refUpper: 0, color: '#64748B',
         })),
       })
     }
@@ -189,56 +190,37 @@ export default function MetricInput() {
   const allTabs = [...METRIC_TABS, ...dynamicTabs]
   const tab: MetricTab | DynamicTab = allTabs[activeTab] || METRIC_TABS[0]
 
-  // Fetch all metric lines' data for this tab
-  const { data: allRecords = {}, isLoading } = useQuery({
-    queryKey: ['metrics', currentMemberId, activeTab],
-    queryFn: async () => {
-      const results: Record<string, MetricRecord[]> = {}
-      // For dynamic tabs, filter from allMemberMetrics
-      if ('type' in tab && (tab.type === 'lab' || tab.type === 'exam' || tab.type === 'generic')) {
-        for (const line of tab.lines) {
-          results[line.key] = allMemberMetrics.filter(r => r.metric_name === line.key)
-        }
-      } else {
-        await Promise.all(
-          tab.lines.map(async (line) => {
-            try {
-              const records = await metricsApi.getByName(String(currentMemberId), line.key)
-              results[line.key] = records
-            } catch {
-              results[line.key] = []
-            }
-          })
-        )
-        // For weight/BMI tab, also fetch bmi records for the chart
-        if (tab.bmiConfig) {
-          try {
-            results['bmi'] = await metricsApi.getByName(String(currentMemberId), 'bmi')
-          } catch {
-            results['bmi'] = []
-          }
-        }
-      }
-      return results
-    },
-    enabled: !!currentMemberId,
-  })
+  // Group one member-scoped snapshot, avoiding stale per-tab caches.
+  const allRecords = useMemo(() => {
+    const grouped: Record<string, MetricRecord[]> = Object.create(null)
+    const keys = new Set(tab.lines.map(line => line.key))
+    if (tab.bmiConfig) keys.add('bmi')
+    for (const record of allMemberMetrics) {
+      if (keys.has(record.metric_name)) (grouped[record.metric_name] ??= []).push(record)
+    }
+    return grouped
+  }, [allMemberMetrics, tab])
 
   const addMutation = useMutation({
-    mutationFn: (data: { metric_name: string; value: number; unit: string; measured_at: string; reference_lower?: number; reference_upper?: number; context?: string }) =>
-      metricsApi.create(String(currentMemberId), { ...data, source_type: 'manual' as SourceType }),
+    mutationFn: ({ id, entries, height }: { id: number; entries: unknown[]; height?: number }) =>
+      metricsApi.createGroup(id, entries, height),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['metrics', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['tasks', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['members'] })
+      queryClient.invalidateQueries({ queryKey: ['metrics'] })
       queryClient.invalidateQueries({ queryKey: ['metrics-all', currentMemberId] })
       setShowAddModal(false)
     },
   })
 
   const updateMutation = useMutation({
-    mutationFn: (data: { id: number; value: number; measured_at: string; context?: string }) =>
-      metricsApi.update(data.id, { value: data.value, measured_at: data.measured_at, context: data.context }),
+    mutationFn: ({ id, entries }: { id: number; entries: unknown[] }) =>
+      metricsApi.editGroup(id, entries),
+    onError: error => window.alert(error.message),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['metrics', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['tasks', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['members'] })
+      queryClient.invalidateQueries({ queryKey: ['metrics'] })
       queryClient.invalidateQueries({ queryKey: ['metrics-all', currentMemberId] })
       setEditRecord(null)
     },
@@ -246,12 +228,16 @@ export default function MetricInput() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) => metricsApi.delete(id),
+    onError: error => window.alert(error.message),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['metrics', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['tasks', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['members'] })
+      queryClient.invalidateQueries({ queryKey: ['metrics'] })
       queryClient.invalidateQueries({ queryKey: ['metrics-all', currentMemberId] })
     },
   })
 
+  if (metricsError) return <p role="alert" className="p-6 text-red-700">指标加载失败，请刷新重试。</p>
   if (!currentMemberId) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -263,49 +249,30 @@ export default function MetricInput() {
     )
   }
 
-  // Build chart data: merge all lines by date
-  const allDates = new Set<string>()
-  Object.values(allRecords).forEach((records) => {
-    records.forEach((r) => allDates.add(r.measured_at))
-  })
-  const sortedDates = [...allDates].sort((a, b) => new Date(a).getTime() - new Date(b).getTime())
-
-  const chartData = sortedDates.map((date) => {
-    const point: Record<string, string | number | boolean> = {
-      time: new Date(date).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }),
-    }
-    if (tab.mergeLines) {
-      // Merge all sub-lines into one series, pick first match at this timestamp
-      for (const line of tab.lines) {
-        const records = allRecords[line.key] || []
-        const record = records.find((r) => r.measured_at === date)
-        if (record) {
-          point['value'] = record.value
-          point['value_abnormal'] = record.is_abnormal
-          point['type'] = line.label
-          break
-        }
+  // Index only the active tab. A lab panel must never show another panel's results.
+  const points = new Map<string, Record<string, string | number | boolean>>()
+  for (const line of tab.lines) {
+    const key = tab.bmiConfig ? 'bmi' : line.key
+    for (const row of allRecords[key] ?? []) {
+      if (row.value == null || row.text_value) continue
+      const point: Record<string, string | number | boolean> = points.get(row.measured_at) ?? {
+        time: new Date(row.measured_at).toLocaleDateString('zh-CN', {
+          month: 'numeric', day: 'numeric', timeZone: 'Asia/Shanghai',
+        }),
       }
-    } else {
-      tab.lines.forEach((line) => {
-        // For weight/BMI tab, use bmi records for the chart
-        const chartKey = tab.bmiConfig ? "bmi" : line.key
-        const records = allRecords[chartKey] || []
-        const record = records.find((r) => r.measured_at === date)
-        if (record && !record.text_value) {
-          point[line.key] = record.value
-          point[`${line.key}_abnormal`] = record.is_abnormal
-        }
-      })
+      if (Object.prototype.hasOwnProperty.call(point, line.key)) continue
+      point[line.key] = row.value
+      point[`${line.key}_abnormal`] = row.is_abnormal
+      points.set(row.measured_at, point)
     }
-    return point
-  })
+  }
+  const chartData = [...points].sort(([a], [b]) => Date.parse(a) - Date.parse(b)).map(([, point]) => point)
 
   // Compute BMI if weight tab
   let bmiValue: number | null = null
   if (tab.bmiConfig && currentMember) {
     const weightRecords = allRecords['weight'] || []
-    if (weightRecords.length > 0 && currentMember.height) {
+    if (weightRecords[0]?.value != null && currentMember.height) {
       const latestWeight = weightRecords[0].value
       const heightM = currentMember.height / 100
       bmiValue = Math.round((latestWeight / (heightM * heightM)) * 10) / 10
@@ -426,7 +393,7 @@ export default function MetricInput() {
                   if (!latest || !latest.is_abnormal) return null
                   return (
                     <span key={line.key} className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-600">
-                      {line.label}{line.isLowerAbnormal ? '偏低' : '偏高'}
+                      {line.label}{metricFlag(latest)}
                     </span>
                   )
                 })}
@@ -434,7 +401,7 @@ export default function MetricInput() {
             </div>
           ) : (
             // Individual display: one card per line
-            tab.lines.slice(0, 3).map((line) => {
+            tab.lines.map((line) => {
               const records = allRecords[line.key] || []
               const latest = records[0]
               return (
@@ -446,7 +413,7 @@ export default function MetricInput() {
                   </p>
                   {latest && latest.is_abnormal && (
                     <span className="mt-1 inline-block rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-600">
-                      {line.isLowerAbnormal ? '偏低' : '偏高'}
+                      {metricFlag(latest)}
                     </span>
                   )}
                 </div>
@@ -659,7 +626,7 @@ export default function MetricInput() {
                                 </span>
                                 {record && record.is_abnormal && (
                                   <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-xs text-amber-600">
-                                    {line.isLowerAbnormal ? '偏低' : '偏高'}
+                                    {metricFlag(record)}
                                   </span>
                                 )}
                               </div>
@@ -708,7 +675,7 @@ export default function MetricInput() {
                         <span className="text-sm font-medium text-slate-700">{r.text_value || r.value} {r.unit || tab.unit}</span>
                         {r.is_abnormal && (
                           <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-600">
-                            {line.isLowerAbnormal ? '偏低' : '偏高'}
+                            {metricFlag(r)}
                           </span>
                         )}
                       </div>
@@ -753,13 +720,7 @@ export default function MetricInput() {
           onSelectLine={setAddLineKey}
           onClose={() => setShowAddModal(false)}
           onSubmit={(entries, heightValue) => {
-            // Submit all entries sequentially (group input may have multiple)
-            entries.forEach((data) => addMutation.mutate(data))
-            // Update member height if provided (weight tab)
-            if (heightValue && currentMemberId) {
-              membersApi.update(Number(currentMemberId), { height: heightValue })
-                .then(() => queryClient.invalidateQueries({ queryKey: ['members'] }))
-            }
+            addMutation.mutate({ id: Number(currentMemberId), entries, height: heightValue })
           }}
           isLoading={addMutation.isPending}
           error={
@@ -781,7 +742,7 @@ export default function MetricInput() {
           allRecords={allRecords}
           onClose={() => setEditRecord(null)}
           onSubmit={(entries) => {
-            entries.forEach((e) => updateMutation.mutate(e))
+            updateMutation.mutate({ id: Number(currentMemberId), entries })
           }}
           isLoading={updateMutation.isPending}
         />
@@ -900,7 +861,7 @@ function AddDataModal({ tab, selectedLineKey, onSelectLine, onClose, onSubmit, i
                   </label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="0.01"
                     value={groupValues[line.key] || ''}
                     onChange={(e) => setGroupValues((prev) => ({ ...prev, [line.key]: e.target.value }))}
                     className="w-full rounded-field border border-slate-200 px-3 py-2 text-sm focus:border-primary focus:outline-none"
@@ -936,7 +897,7 @@ function AddDataModal({ tab, selectedLineKey, onSelectLine, onClose, onSubmit, i
                 </label>
                 <input
                   type="number"
-                  step="0.1"
+                  step="0.01"
                   value={value}
                   onChange={(e) => setValue(e.target.value)}
                   required
@@ -953,7 +914,7 @@ function AddDataModal({ tab, selectedLineKey, onSelectLine, onClose, onSubmit, i
               <label className="mb-1 block text-xs font-medium text-slate-500">身高 (cm)</label>
               <input
                 type="number"
-                step="0.1"
+                step="0.01"
                 value={height}
                 onChange={(e) => setHeight(e.target.value)}
                 className="w-full rounded-field border border-slate-200 px-3 py-2 text-sm focus:border-primary focus:outline-none"
@@ -1080,7 +1041,7 @@ function EditModal({ tab, editData, allRecords, onClose, onSubmit, isLoading }: 
   const [groupValues, setGroupValues] = useState<Record<string, string>>(() => {
     const vals: Record<string, string> = {}
     groupRecords.forEach(({ line, record }) => {
-      if (record) vals[line.key] = record.value.toString()
+      if (record?.value != null) vals[line.key] = record.value.toString()
     })
     return vals
   })
@@ -1126,7 +1087,7 @@ function EditModal({ tab, editData, allRecords, onClose, onSubmit, isLoading }: 
                   </label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="0.01"
                     value={groupValues[line.key] || ''}
                     onChange={(e) => setGroupValues((prev) => ({ ...prev, [line.key]: e.target.value }))}
                     className="w-full rounded-field border border-slate-200 px-3 py-2 text-sm focus:border-primary focus:outline-none"
@@ -1145,7 +1106,7 @@ function EditModal({ tab, editData, allRecords, onClose, onSubmit, isLoading }: 
               </label>
               <input
                 type="number"
-                step="0.1"
+                step="0.01"
                 value={groupValues[groupRecords[0].line.key] || ''}
                 onChange={(e) => setGroupValues((prev) => ({ ...prev, [groupRecords[0].line.key]: e.target.value }))}
                 required
@@ -1216,3 +1177,12 @@ function EditModal({ tab, editData, allRecords, onClose, onSubmit, isLoading }: 
 }
 
 // ---- Exam Timeline (for exam:* tabs) ----
+
+function metricFlag(record: MetricRecord) {
+  const prefix = record.is_critical ? '危急 · ' : ''
+  if (record.value != null) {
+    if (record.reference_lower != null && record.value < record.reference_lower) return prefix + '偏低'
+    if (record.reference_upper != null && record.value > record.reference_upper) return prefix + '偏高'
+  }
+  return prefix + '异常'
+}

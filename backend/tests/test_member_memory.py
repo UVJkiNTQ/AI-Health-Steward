@@ -21,7 +21,7 @@ def _msg(idx: int, when: datetime, role: str = "user") -> SimpleNamespace:
 
 def _run(rows, *, existing_summary=None, count=None, reply="更新后的记忆"):
     """Drive maybe_compact_memory with mocked DB + provider."""
-    base = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    base = datetime.now(timezone.utc) - timedelta(days=1)
 
     member = SimpleNamespace(
         id=1,
@@ -50,7 +50,7 @@ def _run(rows, *, existing_summary=None, count=None, reply="更新后的记忆")
 
 def test_watermark_advances_to_last_summarized_message():
     """The watermark must be the timestamp of the final row read, not now()."""
-    base = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    base = datetime.now(timezone.utc) - timedelta(days=1)
     rows = [_msg(i, base + timedelta(minutes=i)) for i in range(1, 21)]
 
     result, member, _db = _run(rows, count=50)
@@ -64,7 +64,7 @@ def test_watermark_advances_to_last_summarized_message():
 
 def test_backlog_beyond_one_batch_is_not_skipped():
     """Simulate a 50-message backlog: pass 1 must leave messages 21-50 pending."""
-    base = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    base = datetime.now(timezone.utc) - timedelta(days=1)
     all_rows = [_msg(i, base + timedelta(minutes=i)) for i in range(1, 51)]
 
     # Pass 1 reads the oldest 20.
@@ -82,7 +82,7 @@ def test_backlog_beyond_one_batch_is_not_skipped():
 
 def test_no_compaction_below_threshold():
     """Below the threshold no LLM call happens and the watermark is untouched."""
-    base = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    base = datetime.now(timezone.utc) - timedelta(days=1)
     rows = [_msg(i, base + timedelta(minutes=i)) for i in range(1, 3)]
 
     result, member, db = _run(rows, existing_summary="既往记忆", count=2)
@@ -93,7 +93,7 @@ def test_no_compaction_below_threshold():
 
 
 def test_llm_failure_keeps_previous_summary_and_watermark():
-    base = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    base = datetime.now(timezone.utc) - timedelta(days=1)
     rows = [_msg(i, base + timedelta(minutes=i)) for i in range(1, 21)]
 
     member = SimpleNamespace(

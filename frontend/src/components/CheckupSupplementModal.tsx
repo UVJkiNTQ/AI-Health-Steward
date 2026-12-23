@@ -35,6 +35,7 @@ export default function CheckupSupplementModal({ onSubmit, onClose }: Props) {
   const isFemale = member?.gender === 'female'
 
   const [budgetTier, setBudgetTier] = useState('core')
+  const [egfr, setEgfr] = useState(member?.egfr?.toString() ?? '')
   const [region, setRegion] = useState(member?.region ?? '')
   const [occupation, setOccupation] = useState(member?.occupation ?? '')
   const [contraFields, setContraFields] = useState<Record<string, TriState>>(() => {
@@ -58,12 +59,13 @@ export default function CheckupSupplementModal({ onSubmit, onClose }: Props) {
     setError(null)
     try {
       const payload: SupplementPayload = {
+        egfr: egfr ? Number(egfr) : undefined,
         region: region || undefined,
         occupation: occupation || undefined,
       }
       for (const f of visibleFields) {
         const val = contraFields[f.key]
-        if (val && val !== 'unknown') {
+        if (val) {
           (payload as Record<string, string>)[f.key] = val
         }
       }
@@ -144,6 +146,9 @@ export default function CheckupSupplementModal({ onSubmit, onClose }: Props) {
                 />
               </div>
               <div>
+                <label className="mb-2 block text-xs text-slate-500">eGFR（如有检验结果）
+                  <input className="block w-full rounded border p-2" type="number" min="0" step="any" value={egfr} onChange={e => setEgfr(e.target.value)} />
+                </label>
                 <label className="mb-1 block text-xs text-slate-500">职业</label>
                 <input
                   type="text"

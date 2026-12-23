@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Literal, Optional
 
+from app.core.security import rate_limited
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,19 +35,20 @@ class ProfileCheckResponse(BaseModel):
 
 
 class SupplementRequest(BaseModel):
-    region: Optional[str] = None
-    occupation: Optional[str] = None
-    is_pregnant: Optional[str] = None
-    is_preparing_pregnancy: Optional[str] = None
-    has_sexual_history: Optional[str] = None
-    contrast_allergy: Optional[str] = None
-    has_pacemaker: Optional[str] = None
-    has_metal_implant: Optional[str] = None
-    on_anticoagulant: Optional[str] = None
-    claustrophobia: Optional[str] = None
-    is_breastfeeding: Optional[str] = None
-    has_coagulopathy: Optional[str] = None
-    has_heart_failure: Optional[str] = None
+    region: Optional[str] = Field(None, max_length=64)
+    occupation: Optional[str] = Field(None, max_length=64)
+    egfr: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    is_pregnant: Optional[Literal["yes", "no", "unknown"]] = None
+    is_preparing_pregnancy: Optional[Literal["yes", "no", "unknown"]] = None
+    has_sexual_history: Optional[Literal["yes", "no", "unknown"]] = None
+    contrast_allergy: Optional[Literal["yes", "no", "unknown"]] = None
+    has_pacemaker: Optional[Literal["yes", "no", "unknown"]] = None
+    has_metal_implant: Optional[Literal["yes", "no", "unknown"]] = None
+    on_anticoagulant: Optional[Literal["yes", "no", "unknown"]] = None
+    claustrophobia: Optional[Literal["yes", "no", "unknown"]] = None
+    is_breastfeeding: Optional[Literal["yes", "no", "unknown"]] = None
+    has_coagulopathy: Optional[Literal["yes", "no", "unknown"]] = None
+    has_heart_failure: Optional[Literal["yes", "no", "unknown"]] = None
 
 
 class SupplementResponse(BaseModel):
@@ -93,7 +95,7 @@ async def supplement(
     return SupplementResponse(updated=True, completeness=CompletenessOut(**completeness))
 
 
-@router.post("/{member_id}/checkup-recommend", response_model=RecommendResponse)
+@router.post("/{member_id}/checkup-recommend", dependencies=[Depends(rate_limited("checkup", 10))], response_model=RecommendResponse)
 async def recommend(
     member_id: int, payload: RecommendRequest, db: AsyncSession = Depends(get_db)
 ) -> RecommendResponse:
@@ -107,6 +109,9 @@ async def recommend(
 
     result = await generate_recommendation(db, member_id, payload.budget_tier)
     comp = result["completeness"]
+
+    if result.get("inapplicable"):
+        raise HTTPException(422, result["content"])
 
     # persist to DB
     report = CheckupReport(

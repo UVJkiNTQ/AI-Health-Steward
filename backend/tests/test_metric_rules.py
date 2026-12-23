@@ -61,13 +61,13 @@ def test_hyperglycaemia_is_flagged_abnormal(metric, value):
     assert abnormal is True
 
 
-@pytest.mark.parametrize("metric", ["random_glucose", "bedtime_glucose", "postmeal_1h_glucose"])
+@pytest.mark.parametrize("metric", ["random_glucose", "bedtime_glucose", "postmeal_1h_glucose", "postmeal_glucose"])
 def test_severe_hyperglycaemia_is_critical(metric):
     _, _, _, critical = evaluate_metric(metric, 18.0, ADULT)
     assert critical is True
 
 
-@pytest.mark.parametrize("metric", ["random_glucose", "bedtime_glucose", "postmeal_1h_glucose"])
+@pytest.mark.parametrize("metric", ["random_glucose", "bedtime_glucose", "postmeal_1h_glucose", "postmeal_glucose"])
 def test_hypoglycaemia_is_critical(metric):
     _, _, abnormal, critical = evaluate_metric(metric, 2.0, ADULT)
     assert abnormal is True

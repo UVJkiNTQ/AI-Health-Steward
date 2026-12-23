@@ -1,17 +1,7 @@
-"""Security utilities: optional bearer-token auth + per-member chat rate limiting.
-
-Design (P0-3 + pairing):
-- Auth: 若配置了 AUTH_TOKEN（非空），所有业务 API 需携带
-  `Authorization: Bearer <AUTH_TOKEN>`。AUTH_TOKEN 留空 = 本地单家庭开放模式。
-- Pairing: 配对码模式下，移动设备通过 POST /pair/redeem 获取独立 Bearer Token，
-  该 Token 的 hash 存在 paired_devices 表中。require_auth 同时检查全局 AUTH_TOKEN
-  和配对 Token。
-- Rate limit: 对 /chat、/chat/stream 按 (成员ID, 窗口) 做内存级滑动窗口限流。
-"""
+"""Bearer authentication and per-member rate limiting."""
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import secrets
 import time
 from collections import defaultdict, deque
@@ -25,18 +15,6 @@ from app.core.config import get_settings, settings
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
-
-def is_private_or_loopback_host(host: str) -> bool:
-    """Return True only for loopback or RFC1918/ULA private network hosts."""
-    if not host:
-        return False
-    if host == "localhost":
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_loopback or ip.is_private
-    except ValueError:
-        return False
 
 # Cache of valid pairing token hashes (populated lazily from DB)
 # token_hash → {device_id, role, member_id}
@@ -65,11 +43,11 @@ async def _refresh_pairing_cache() -> None:
                     PairedDevice.role,
                     PairedDevice.member_id,
                     PairedDevice.token_issued_at,
-                    PairedDevice.token_ttl,
+                    PairedDevice.token_ttl, PairedDevice.previous_hash, PairedDevice.previous_until,
                 ).where(PairedDevice.is_revoked.is_(False))
             )
             fresh: dict[str, dict] = {}
-            for token_hash, dev_id, role, member_id, issued_at, ttl in result:
+            for token_hash, dev_id, role, member_id, issued_at, ttl, previous, until in result:
                 if issued_at is not None and ttl is not None:
                     issued_utc = (
                         issued_at.replace(tzinfo=timezone.utc)
@@ -78,7 +56,11 @@ async def _refresh_pairing_cache() -> None:
                     )
                     if (now_dt - issued_utc).total_seconds() >= ttl:
                         continue
-                fresh[token_hash] = {"device_id": dev_id, "role": role, "member_id": member_id}
+                info = {"device_id": dev_id, "role": role, "member_id": member_id}
+                expires = issued_utc.timestamp() + ttl if issued_at and ttl is not None else 0
+                fresh[token_hash] = dict(info, expires=expires)
+                if previous and until:
+                    fresh[previous] = dict(info, expires=min(expires, until.timestamp()))
             _pairing_cache = fresh
             _pairing_cache_time = now
     except Exception:
@@ -91,56 +73,20 @@ async def require_auth(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> dict | None:
-    """FastAPI dependency enforcing bearer-token auth.
-
-    Checks in order:
-    1. If AUTH_TOKEN is empty → local open mode, no auth required
-    2. If credentials match AUTH_TOKEN → global admin access (localhost)
-    3. If credentials match a paired device token → device-scoped access
-    4. If request is from localhost → allow (desktop mode)
-    5. Otherwise → 401
-
-    Returns a dict with optional device info for permission scoping.
-    """
-    token = get_settings().AUTH_TOKEN
-
-    # Local open mode: no auth required
-    if not token:
-        # Check if request comes through Cloudflare Tunnel (public access)
-        is_tunnel = bool(request.headers.get("CF-Connecting-IP"))
-        client_host = request.client.host if request and request.client else ""
-        is_local = is_private_or_loopback_host(client_host)
-        # Local direct access (not through tunnel) → no auth required
-        if is_local and not is_tunnel:
-            return None
-        # Public tunnel or non-local → require pairing token
-        if credentials is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="请先配对设备",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        token_hash = hashlib.sha256(credentials.credentials.encode()).hexdigest()
-        await _refresh_pairing_cache()
-        device_info = _pairing_cache.get(token_hash)
-        if device_info is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token 无效或已吊销，请重新配对",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        return device_info
-
-    # AUTH_TOKEN is set: check global token first
-    if credentials and secrets.compare_digest(credentials.credentials, token):
-        return None  # global admin
+    token = get_settings().AUTH_TOKEN.strip()
+    if token and credentials and secrets.compare_digest(credentials.credentials.encode(), token.encode()):
+        return None
 
     # Check pairing token
     if credentials:
         token_hash = hashlib.sha256(credentials.credentials.encode()).hexdigest()
         await _refresh_pairing_cache()
         device_info = _pairing_cache.get(token_hash)
-        if device_info is not None:
+        if device_info is not None and device_info.get("expires", float("inf")) > time.time():
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                check_write_permission(device_info)
+            if device_info.get("member_id") is not None or device_info["role"] not in ("admin", "viewer"):
+                raise HTTPException(403, "该设备没有全家庭访问权限")
             return device_info
 
     raise HTTPException(
@@ -154,42 +100,10 @@ async def require_admin(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> None:
-    """FastAPI dependency for sensitive endpoints (settings, data wipe, provider config).
-
-    Only allows:
-    - localhost (desktop browser, no tunnel headers)
-    - global AUTH_TOKEN holder
-
-    Paired devices and public tunnel requests are blocked — prevents a
-    compromised or lost phone from reading API keys or wiping the database.
-    """
-    # If AUTH_TOKEN is set, require it unconditionally.
-    token = get_settings().AUTH_TOKEN
-    if token:
-        if credentials and secrets.compare_digest(credentials.credentials, token):
-            return
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="未授权：需要管理员访问令牌",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # Block all requests coming through Cloudflare Tunnel (has CF-Connecting-IP header)
-    if request.headers.get("CF-Connecting-IP"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="此操作仅限本机访问，不可通过公网隧道",
-        )
-
-    # Only allow direct local/LAN access when AUTH_TOKEN is unset.
-    client_host = request.client.host if request and request.client else ""
-    if is_private_or_loopback_host(client_host):
-        return
-
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="此操作仅限本机访问",
-    )
+    """Administrator privileges always require the configured global token."""
+    token = get_settings().AUTH_TOKEN.strip()
+    if not token or not credentials or not secrets.compare_digest(credentials.credentials.encode(), token.encode()):
+        raise HTTPException(403, "需要管理员访问令牌")
 
 
 def _invalidate_pairing_cache() -> None:
@@ -200,10 +114,6 @@ def _invalidate_pairing_cache() -> None:
 
 
 def check_write_permission(device_info: dict | None) -> None:
-    # TODO: Wire this into write routes (POST/PUT/DELETE) via require_write_auth dependency.
-    # Currently require_auth runs at router level but its return value (device_info)
-    # is not passed to individual routes. A future PR should add require_write_auth
-    # as a per-route dependency for write endpoints.
     """Check if the authenticated device has write permission.
 
     Call this in write routes to enforce role-based access:

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.models.family import FamilyMember
-from app.models.health import Allergy, Diagnosis, Lifestyle, Medication, Surgery, Vaccination
+from app.models.health import FamilyHistory, Allergy, Diagnosis, Lifestyle, Medication, Surgery, Vaccination
 
 router = APIRouter(prefix="/members", tags=["profile"])
 
@@ -97,6 +97,17 @@ class LifestyleCreate(BaseModel):
     frequency: Optional[str] = None
     recorded_at: Optional[date] = None
 
+class FamilyHistoryCreate(BaseModel):
+    model_config = {"str_strip_whitespace": True}
+    relation: str = Field(min_length=1, max_length=32)
+    disease_name: str = Field(min_length=1, max_length=128)
+
+
+class FamilyHistoryOut(FamilyHistoryCreate):
+    model_config = {"from_attributes": True}
+    id: int
+
+
 class SurgeryOut(BaseModel):
     id: int
     surgery_name: str
@@ -130,6 +141,7 @@ class ProfileSummary(BaseModel):
     medications: List[MedicationOut]
     allergies: List[AllergyOut]
     lifestyles: List[LifestyleOut]
+    family_history: List[FamilyHistoryOut]
     surgeries: List[SurgeryOut]
     vaccinations: List[VaccinationOut]
 
@@ -149,6 +161,7 @@ async def get_profile(member_id: int, db: AsyncSession = Depends(get_db)) -> Pro
     m = await db.execute(select(Medication).where(Medication.member_id == member_id).order_by(Medication.created_at.desc()))
     a = await db.execute(select(Allergy).where(Allergy.member_id == member_id).order_by(Allergy.created_at.desc()))
     l = await db.execute(select(Lifestyle).where(Lifestyle.member_id == member_id).order_by(Lifestyle.created_at.desc()))
+    history = await db.scalars(select(FamilyHistory).where(FamilyHistory.member_id == member_id).order_by(FamilyHistory.id.desc()))
     s = await db.execute(select(Surgery).where(Surgery.member_id == member_id).order_by(Surgery.created_at.desc()))
     v = await db.execute(select(Vaccination).where(Vaccination.member_id == member_id).order_by(Vaccination.created_at.desc()))
     return ProfileSummary(
@@ -156,6 +169,7 @@ async def get_profile(member_id: int, db: AsyncSession = Depends(get_db)) -> Pro
         medications=list(m.scalars().all()),
         allergies=list(a.scalars().all()),
         lifestyles=list(l.scalars().all()),
+        family_history=list(history),
         surgeries=list(s.scalars().all()),
         vaccinations=list(v.scalars().all()),
     )
@@ -219,6 +233,15 @@ async def add_lifestyle(member_id: int, payload: LifestyleCreate, db: AsyncSessi
     return obj
 
 
+@router.post("/{member_id}/profile/family-history", response_model=FamilyHistoryOut, status_code=201)
+async def add_family_history(member_id: int, payload: FamilyHistoryCreate, db: AsyncSession = Depends(get_db)):
+    await _ensure_member(db, member_id)
+    obj = FamilyHistory(member_id=member_id, **payload.model_dump())
+    db.add(obj)
+    await db.flush()
+    return obj
+
+
 @router.post("/{member_id}/profile/surgeries", response_model=SurgeryOut, status_code=201)
 async def add_surgery(member_id: int, payload: SurgeryCreate, db: AsyncSession = Depends(get_db)) -> Surgery:
     await _ensure_member(db, member_id)
@@ -258,6 +281,7 @@ async def delete_profile_record(
         "medications": Medication,
         "allergies": Allergy,
         "lifestyles": Lifestyle,
+        "family_history": FamilyHistory,
         "surgeries": Surgery,
         "vaccinations": Vaccination,
     }
@@ -270,6 +294,10 @@ async def delete_profile_record(
     obj = r.scalars().first()
     if obj is None:
         raise HTTPException(status_code=404, detail=f"{record_type} {record_id} not found")
+    if record_type in {"diagnoses", "medications"}:
+        from app.services.task_service import dismiss_source
+        prefix = "diagnosis" if record_type == "diagnoses" else "med"
+        await dismiss_source(db, member_id, f"{prefix}:{record_id}")
     await db.delete(obj)
 
 
@@ -296,5 +324,8 @@ async def update_diagnosis(
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(diagnosis, field, value)
     await db.flush()
+    from app.services.task_service import dismiss_source, handle_diagnosis_added
+    await dismiss_source(db, member_id, f"diagnosis:{diagnosis_id}")
+    await handle_diagnosis_added(db, member_id, diagnosis.disease_name, diagnosis_id, diagnosis.status)
     await db.refresh(diagnosis)
     return diagnosis

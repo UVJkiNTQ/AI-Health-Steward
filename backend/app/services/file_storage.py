@@ -1,6 +1,6 @@
 """File storage helper — builds structured local paths for user health data.
 
-Layout:  USERDATA_DIR / member_name / year / month / report_name_date.ext
+Layout:  USERDATA_DIR / member_id / year / month / report_name_date.ext
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def _safe_name(text: str, fallback: str = "未命名") -> str:
 def get_userdata_dir() -> Path:
     """Return the configured user-data root, creating it if needed."""
     p = Path(get_settings().USERDATA_DIR)
-    p.mkdir(parents=True, exist_ok=True)
+    p.mkdir(mode=0o700, parents=True, exist_ok=True)
     return p
 
 
@@ -37,10 +37,10 @@ def build_file_path(
 ) -> Path:
     """Build a structured file path under USERDATA_DIR.
 
-    Structure: member_name / year / month / report_name_date.ext
+    Structure: member_id / year / month / report_name_date.ext
     """
     root = get_userdata_dir()
-    member_dir = _safe_name(member_name, fallback=f"member_{member_id}")
+    member_dir = f"member_{member_id}"
 
     if report_date:
         year = str(report_date.year)
@@ -60,13 +60,8 @@ def build_file_path(
     dir_path = root / member_dir / year
     if month:
         dir_path = dir_path / month
-    dir_path.mkdir(parents=True, exist_ok=True)
+    dir_path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return dir_path / filename
-
-
-def build_legacy_path(record_id: int, ext: str) -> Path:
-    """Old-style flat path for backward compatibility reads."""
-    return get_userdata_dir() / f"{record_id}{ext}"
 
 
 def get_redacted_dir(record_id: int) -> Path:
@@ -83,13 +78,14 @@ def save_redacted_pages(record_id: int, pages: list[tuple[bytes, str]]) -> list[
     redacted_dir = get_redacted_dir(record_id)
     if redacted_dir.exists():
         shutil.rmtree(redacted_dir, ignore_errors=True)
-    redacted_dir.mkdir(parents=True, exist_ok=True)
+    redacted_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     saved: list[Path] = []
     for idx, (raw, mime) in enumerate(pages, start=1):
         compressed = _compress_image_bytes(raw, mime)
         page_path = redacted_dir / f"page_{idx:03d}.jpg"
         page_path.write_bytes(compressed)
+        page_path.chmod(0o600)
         saved.append(page_path)
     return saved
 
@@ -129,11 +125,11 @@ def build_summary_path(
 ) -> Path:
     """Build path for a monthly or annual summary .md file.
 
-    Monthly: member_name / year / month / 月度总结_YYYY-MM.md
-    Annual:  member_name / year / 年度总结_YYYY.md
+    Monthly: member_id / year / month / 月度总结_YYYY-MM.md
+    Annual:  member_id / year / 年度总结_YYYY.md
     """
     root = get_userdata_dir()
-    member_dir = _safe_name(member_name, fallback=f"member_{member_id}")
+    member_dir = f"member_{member_id}"
 
     if period == "annual":
         year = str(period_start.year)
@@ -145,7 +141,7 @@ def build_summary_path(
         filename = f"月度总结_{period_start.year}-{month}.md"
         dir_path = root / member_dir / year / month
 
-    dir_path.mkdir(parents=True, exist_ok=True)
+    dir_path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return dir_path / filename
 
 
@@ -176,5 +172,6 @@ async def sync_summary_files(db, member_id: int) -> int:
             member.name, s.period, s.period_start, s.period_end, member.id
         )
         path.write_text(s.content, encoding="utf-8")
+        path.chmod(0o600)
         count += 1
     return count

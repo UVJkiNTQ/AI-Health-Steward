@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+from app.core.utils import beijing_today
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -273,7 +274,7 @@ async def postpone_proactive(
                 task.due_date = task.due_date + timedelta(days=body.days)
             else:
                 from datetime import date
-                task.due_date = date.today() + timedelta(days=body.days)
+                task.due_date = beijing_today() + timedelta(days=body.days)
 
     await db.commit()
     return {"status": "postponed", "days": body.days}

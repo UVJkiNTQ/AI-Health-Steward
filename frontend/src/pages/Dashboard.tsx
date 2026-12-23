@@ -1,3 +1,4 @@
+import { ageAt, beijingDay, latestMetrics } from '@/lib/healthDates'
 import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { metricsApi, profileApi, tasksApi, type DiagnosisItem } from '@/lib/api'
@@ -29,16 +30,16 @@ export default function Dashboard() {
   const { currentMemberId, members } = useMemberStore()
   const queryClient = useQueryClient()
   const member = members.find((m) => m.id === currentMemberId)
-  const [addModal, setAddModal] = useState<null | 'diagnosis' | 'medication' | 'allergy' | 'lifestyle' | 'surgery' | 'vaccination'>(null)
+  const [addModal, setAddModal] = useState<null | 'diagnosis' | 'medication' | 'allergy' | 'lifestyle' | 'family_history' | 'surgery' | 'vaccination'>(null)
   const [reportDetail, setReportDetail] = useState<{ name: string; type: 'lab' | 'exam'; records: Record<string, MetricRecord[]> } | null>(null)
 
-  const { data: allMetrics = [] } = useQuery({
+  const { data: allMetrics = [], status: status0 } = useQuery({
     queryKey: ['metrics-all', currentMemberId],
     queryFn: () => metricsApi.list(Number(currentMemberId)),
     enabled: !!currentMemberId,
   })
 
-  const { data: profile } = useQuery({
+  const { data: profile, status: status1 } = useQuery({
     queryKey: ['profile', currentMemberId],
     queryFn: () => profileApi.get(Number(currentMemberId)),
     enabled: !!currentMemberId,
@@ -49,17 +50,23 @@ export default function Dashboard() {
       const targetIds = ids && ids.length > 0 ? ids : [id]
       return Promise.all(targetIds.map((itemId) => profileApi.deleteRecord(Number(currentMemberId), type, itemId)))
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['profile', currentMemberId] }),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['tasks', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['profile', currentMemberId] })
+    },
   })
 
   const statusMutation = useMutation({
     mutationFn: ({ ids, status }: { ids: number[]; status: string }) =>
       Promise.all(ids.map((id) => profileApi.updateDiagnosis(Number(currentMemberId), id, { status }))),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['profile', currentMemberId] }),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['tasks', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['profile', currentMemberId] })
+    },
   })
 
   // 功能①: 待办与提醒
-  const { data: tasks = [] } = useQuery({
+  const { data: tasks = [], status: status2 } = useQuery({
     queryKey: ['tasks', currentMemberId],
     queryFn: () => tasksApi.list(Number(currentMemberId), 'open'),
     enabled: !!currentMemberId,
@@ -69,7 +76,7 @@ export default function Dashboard() {
       tasksApi.update(id, { status }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['tasks', currentMemberId] }),
   })
-  const today = new Date()
+  const today = beijingDay()
   const sortedTasks = [...tasks].sort((a, b) => {
     if (a.priority === 'critical' && b.priority !== 'critical') return -1
     if (b.priority === 'critical' && a.priority !== 'critical') return 1
@@ -116,6 +123,9 @@ export default function Dashboard() {
       })
   }, [diagnoses])
 
+  const states = [status0, status1, status2]
+  if (states.includes('error')) return <p role="alert" className="p-5 text-red-700">健康数据加载失败，无法判断状态，请刷新重试。</p>
+  if (currentMemberId && states.includes('pending')) return <p className="p-5">正在加载健康数据…</p>
   if (!currentMemberId || !member) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -155,14 +165,13 @@ export default function Dashboard() {
   }
   reportGroups.push(...Object.values(groupMap))
 
-  const abnormals = allMetrics.filter((r) => r.is_abnormal)
+  const latestResults = latestMetrics(allMetrics)
+  const abnormals = latestResults.filter(r => r.is_abnormal)
   const abnormalMetrics = [...new Set(abnormals.map((r) => r.metric_name))]
   // P1-2: 危急值（需立即就医）
-  const criticalMetrics = allMetrics.filter((r) => r.is_critical)
+  const criticalMetrics = latestResults.filter((r) => r.is_critical)
 
-  const age = member.birth_date
-    ? Math.floor((Date.now() - new Date(member.birth_date).getTime()) / 365.25 / 86400000)
-    : null
+  const age = ageAt(member.birth_date)
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-bg-secondary">
@@ -175,6 +184,8 @@ export default function Dashboard() {
       </div>
 
       <div className="space-y-4 p-6">
+        {[deleteMutation.error, statusMutation.error, taskMutation.error].map((error, i) =>
+          error && <p key={i} role="alert" className="text-red-700">{error.message}</p>)}
         {/* P1-2: 危急值红色预警 */}
         {criticalMetrics.length > 0 && (
           <div className="rounded-card border border-red-300 bg-red-50 p-5">
@@ -187,13 +198,13 @@ export default function Dashboard() {
             </p>
             <div className="space-y-1.5">
               {criticalMetrics.map((r) => {
-                const meta = METRIC_LABELS[r.metric_name] || { label: r.metric_name, unit: r.unit || '' }
+                const meta = METRIC_LABELS[r.metric_name] || { label: r.metric_name.split(':').slice(2).join(':') || r.metric_name, unit: r.unit || '' }
                 return (
                   <div key={r.id} className="flex items-center justify-between rounded-field bg-white px-3 py-2 ring-1 ring-red-200">
                     <span className="text-sm font-medium text-red-700">{meta.label}</span>
                     <span className="text-sm font-bold text-red-700">
-                      {r.value} {meta.unit}
-                      <span className="ml-2 text-xs font-normal">{new Date(r.measured_at).toLocaleDateString()}</span>
+                      {r.text_value ?? r.value ?? '未识别'} {meta.unit}
+                      <span className="ml-2 text-xs font-normal">{new Date(r.measured_at).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' })}</span>
                     </span>
                   </div>
                 )
@@ -220,7 +231,7 @@ export default function Dashboard() {
           ) : (
             <div className="space-y-2">
               {sortedTasks.map((t) => {
-                const overdue = t.due_date && new Date(t.due_date) < today
+                const overdue = t.due_date && t.due_date < today
                 const critical = t.priority === 'critical'
                 return (
                   <div
@@ -242,7 +253,7 @@ export default function Dashboard() {
                       </div>
                       {t.due_date && (
                         <div className={`text-xs ${overdue ? 'text-orange-600' : 'text-slate-400'}`}>
-                          {overdue ? `已逾期 ${new Date(t.due_date).toLocaleDateString()}` : `到期 ${new Date(t.due_date).toLocaleDateString()}`}
+                          {overdue ? `已逾期 ${t.due_date}` : `到期 ${t.due_date}`}
                         </div>
                       )}
                     </div>
@@ -272,7 +283,7 @@ export default function Dashboard() {
             <InfoItem label="性别" value={member.gender === 'male' ? '男' : member.gender === 'female' ? '女' : '其他'} />
             <InfoItem label="年龄" value={age !== null ? `${age}岁` : '-'} />
             <InfoItem label="血型" value={member.blood_type ?? '-'} />
-            <InfoItem label="关系" value={member.relationship ?? '-'} />
+            <InfoItem label="关系" value={member.relationship ? ({ self: '本人', spouse: '配偶', parent: '父母', child: '子女', sibling: '兄弟姐妹', grandparent: '祖父母', other: '其他' } as Record<string, string>)[member.relationship] ?? member.relationship : '-'} />
           </div>
         </div>
 
@@ -293,7 +304,7 @@ export default function Dashboard() {
                     <div key={key} className={`rounded-field border p-3 ${r.is_abnormal ? 'border-amber-200 bg-amber-50' : 'border-slate-100 bg-slate-50'}`}>
                       <p className="text-xs text-slate-500">{meta.label}</p>
                       <p className={`mt-1 text-lg font-semibold ${r.is_abnormal ? 'text-amber-600' : 'text-slate-800'}`}>
-                        {r.value}
+                        {r.text_value ?? r.value ?? '未识别'}
                         <span className="ml-1 text-xs text-slate-400">{meta.unit}</span>
                       </p>
                     </div>
@@ -329,17 +340,17 @@ export default function Dashboard() {
             {abnormalMetrics.length === 0 ? (
               <div className="flex flex-col items-center py-6 text-center">
                 <span className="material-symbols-rounded text-3xl text-green-400">check_circle</span>
-                <p className="mt-1 text-sm text-green-600">暂无异常</p>
+                <p className="mt-1 text-sm text-green-600">{allMetrics.length ? "最新记录未标记异常" : "暂无指标数据"}</p>
               </div>
             ) : (
               <div className="space-y-2">
                 {abnormalMetrics.map((key) => {
-                  const meta = METRIC_LABELS[key] || { label: key, unit: '' }
-                  const latest = latestByMetric[key]
+                  const meta = METRIC_LABELS[key] || { label: key.replace(/^(lab|exam):/, ''), unit: '' }
+                  const latest = latestResults.find(item => item.metric_name === key)
                   return (
                     <div key={key} className="flex items-center justify-between rounded-field bg-amber-50 px-3 py-2">
                       <span className="text-sm text-slate-700">{meta.label}</span>
-                      <span className="text-sm font-medium text-amber-600">{latest?.value} {meta.unit}</span>
+                      <span className="text-sm font-medium text-amber-600">{latest?.is_critical && '危急 · '}{latest?.text_value ?? latest?.value ?? '未识别'} {latest?.unit || meta.unit}</span>
                     </div>
                   )
                 })}
@@ -363,7 +374,7 @@ export default function Dashboard() {
                 <StatusPicker key="status" value={earliest.status} onSelect={(status) => statusMutation.mutate({ ids, status })} />,
                 earliest.diagnosed_date ?? null,
               ]}
-              onDelete={() => deleteMutation.mutate({ type: 'diagnoses', id: earliest.id, ids })}
+              onDelete={() => window.confirm('确定删除这条健康记录及关联提醒？') && deleteMutation.mutate({ type: 'diagnoses', id: earliest.id, ids })}
             />
           ))}
         </SectionCard>
@@ -380,7 +391,7 @@ export default function Dashboard() {
               title={m.drug_name}
               subtitle={m.generic_name}
               badges={[`${m.dosage} · ${m.frequency}`, m.start_date ?? null]}
-              onDelete={() => deleteMutation.mutate({ type: 'medications', id: m.id })}
+              onDelete={() => window.confirm('确定删除这条健康记录及关联提醒？') && deleteMutation.mutate({ type: 'medications', id: m.id })}
             />
           ))}
         </SectionCard>
@@ -399,7 +410,7 @@ export default function Dashboard() {
                 a.type === 'drug' ? '药物' : a.type === 'food' ? '食物' : '其他',
                 SEVERITY_LABELS[a.severity] ?? a.severity,
               ]}
-              onDelete={() => deleteMutation.mutate({ type: 'allergies', id: a.id })}
+              onDelete={() => window.confirm('确定删除这条健康记录及关联提醒？') && deleteMutation.mutate({ type: 'allergies', id: a.id })}
             />
          ))}
        </SectionCard>
@@ -413,10 +424,17 @@ export default function Dashboard() {
           {lifestyles.length === 0 ? <Empty text="暂无个人史记录" /> : lifestyles.map((l) => (
             <RecordRow
               key={l.id}
-              title={l.category === 'smoking' ? '吸烟' : l.category === 'drinking' ? '饮酒' : l.category === 'exercise' ? '运动' : l.category === 'sleep' ? '睡眠' : '饮食'}
+              title={l.category === 'smoking' ? '吸烟' : l.category === 'drinking' ? '饮酒' : l.category === 'exercise' ? '运动' : l.category === 'sleep' ? '睡眠' : l.category === 'symptom' ? '症状' : l.category === 'medication_mention' ? '用药描述' : l.category === 'diet' ? '饮食' : '其他'}
               badges={[l.status, l.frequency ?? null, l.recorded_at ?? null]}
-              onDelete={() => deleteMutation.mutate({ type: 'lifestyles', id: l.id })}
+              onDelete={() => window.confirm('确定删除这条健康记录及关联提醒？') && deleteMutation.mutate({ type: 'lifestyles', id: l.id })}
             />
+          ))}
+        </SectionCard>
+
+        <SectionCard icon="family_restroom" title="家族史" onAdd={() => setAddModal('family_history')}>
+          {!profile?.family_history?.length ? <Empty text="暂无家族史记录" /> : profile.family_history.map(item => (
+            <RecordRow key={item.id} title={item.disease_name} badges={[item.relation]}
+              onDelete={() => window.confirm('确定删除这条家族史？') && deleteMutation.mutate({ type: 'family_history', id: item.id })} />
           ))}
         </SectionCard>
 
@@ -431,7 +449,7 @@ export default function Dashboard() {
               key={s.id}
               title={s.surgery_name}
               badges={[s.surgery_date ?? null, s.hospital ?? null]}
-              onDelete={() => deleteMutation.mutate({ type: 'surgeries', id: s.id })}
+              onDelete={() => window.confirm('确定删除这条健康记录及关联提醒？') && deleteMutation.mutate({ type: 'surgeries', id: s.id })}
             />
           ))}
         </SectionCard>
@@ -447,7 +465,7 @@ export default function Dashboard() {
               key={v.id}
               title={v.vaccine_name}
               badges={[v.dose_no ?? null, v.vaccinated_date ?? null, v.facility ?? null]}
-              onDelete={() => deleteMutation.mutate({ type: 'vaccinations', id: v.id })}
+              onDelete={() => window.confirm('确定删除这条健康记录及关联提醒？') && deleteMutation.mutate({ type: 'vaccinations', id: v.id })}
             />
           ))}
         </SectionCard>
@@ -597,7 +615,7 @@ function SummaryCard({ label, value, abnormal }: { label: string; value: number;
 
 // ---- Add modal ----
 function AddProfileModal({ type, memberId, onClose, onSuccess }: {
-  type: 'diagnosis' | 'medication' | 'allergy' | 'lifestyle' | 'surgery' | 'vaccination'
+  type: 'diagnosis' | 'medication' | 'allergy' | 'lifestyle' | 'family_history' | 'surgery' | 'vaccination'
   memberId: number
   onClose: () => void
   onSuccess: () => void
@@ -609,6 +627,7 @@ function AddProfileModal({ type, memberId, onClose, onSuccess }: {
       if (type === 'medication') return profileApi.addMedication(memberId, data as never)
       if (type === 'allergy') return profileApi.addAllergy(memberId, data as never)
       if (type === 'lifestyle') return profileApi.addLifestyle(memberId, data as never)
+      if (type === 'family_history') return profileApi.addFamilyHistory(memberId, data)
       if (type === 'surgery') return profileApi.addSurgery(memberId, data as never)
       return profileApi.addVaccination(memberId, data as never)
     },
@@ -618,7 +637,7 @@ function AddProfileModal({ type, memberId, onClose, onSuccess }: {
     },
   })
 
-  const TITLE_MAP: Record<string, string> = { diagnosis: '诊断', medication: '用药', allergy: '过敏', lifestyle: '个人史', surgery: '手术', vaccination: '疫苗接种' }
+  const TITLE_MAP: Record<string, string> = { diagnosis: '诊断', medication: '用药', allergy: '过敏', lifestyle: '个人史', family_history: '家族史', surgery: '手术', vaccination: '疫苗接种' }
   const title = TITLE_MAP[type] ?? type
 
   return (
@@ -678,6 +697,12 @@ function AddProfileModal({ type, memberId, onClose, onSuccess }: {
               <DateField label="手术日期" name="surgery_date" />
               <Field label="医院" name="hospital" />
               <Field label="备注" name="notes" />
+            </>
+          )}
+          {type === 'family_history' && (
+            <>
+              <Field label="亲属关系" name="relation" required />
+              <Field label="疾病名称" name="disease_name" required />
             </>
           )}
           {type === 'vaccination' && (

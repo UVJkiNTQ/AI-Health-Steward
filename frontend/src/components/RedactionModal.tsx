@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import * as pdfjsLib from 'pdfjs-dist'
+import type * as pdfjsLib from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
 const MAX_LONG_EDGE = 2048
 const JPEG_QUALITY = 0.88
@@ -66,7 +65,7 @@ function releaseCanvas(c: HTMLCanvasElement | null | undefined) {
 
 function buildMosaicCanvas(base: HTMLCanvasElement): HTMLCanvasElement {
   const { width, height } = base
-  const blockSize = Math.max(8, Math.round(Math.min(width, height) / 42))
+  const blockSize = Math.max(24, Math.round(Math.min(width, height) / 18))
   const smallW = Math.max(1, Math.round(width / blockSize))
   const smallH = Math.max(1, Math.round(height / blockSize))
 
@@ -117,7 +116,7 @@ function drawShapes(
   scratchMaskCanvas: HTMLCanvasElement,
 ) {
   const { width: w, height: h } = page
-  for (const shape of shapes) {
+  for (const shape of [...shapes].sort((a, b) => Number(a.style === "black") - Number(b.style === "black"))) {
     if (shape.kind === 'rect') {
       const rx = Math.min(shape.x, shape.x + shape.w) * w
       const ry = Math.min(shape.y, shape.y + shape.h) * h
@@ -374,7 +373,9 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
         if (isPdfFile(file)) {
           const buf = await file.arrayBuffer()
           if (cancelled) return
-          const task = pdfjsLib.getDocument({ data: buf })
+          const pdfjs = await import('pdfjs-dist')
+          pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+          const task = pdfjs.getDocument({ data: buf })
           loadingTaskRef.current = task
           const doc = await task.promise
           if (cancelled) {
@@ -431,6 +432,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
 
     const cached = pageCacheRef.current.get(currentPage)
     if (cached) {
+      setPageLoading(false)
       setActivePageData(cached)
       return
     }
@@ -614,6 +616,8 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
 
   const handleConfirm = async () => {
     if (totalPages === 0 || exporting) return
+    const untouched = Array.from({ length: totalPages }, (_, i) => i).filter(i => !shapesByPage[i]?.length)
+    if (untouched.length && !window.confirm('第 ' + untouched.map(i => i + 1).join('、') + ' 页没有遮挡，将发送可见内容。确认已检查隐私信息？')) return
     setExporting(true)
     setLoadError(null)
     try {

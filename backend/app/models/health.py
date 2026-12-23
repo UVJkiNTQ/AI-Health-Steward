@@ -38,7 +38,7 @@ class MetricRecord(Base):
         BigInteger, ForeignKey("family_members.id", ondelete="CASCADE"), nullable=False
     )
     metric_name: Mapped[str] = mapped_column(Text, nullable=False)
-    value: Mapped[float] = mapped_column(nullable=False)
+    value: Mapped[Optional[float]] = mapped_column(nullable=True)
     text_value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # for non-numeric lab results (e.g. "淡黄色")
     unit: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     reference_lower: Mapped[Optional[float]] = mapped_column(nullable=True)
@@ -244,6 +244,9 @@ class ReportRecord(Base):
 
     __tablename__ = "report_records"
 
+    version: Mapped[int] = mapped_column(nullable=False, default=1)
+    __mapper_args__ = {"version_id_col": version}
+
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     member_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("family_members.id", ondelete="CASCADE"), nullable=False
@@ -251,6 +254,7 @@ class ReportRecord(Base):
     file_name: Mapped[str] = mapped_column(String(256), nullable=False)
     file_type: Mapped[str] = mapped_column(String(32), nullable=False)  # image/jpeg, image/png, image/webp, application/pdf
     file_size: Mapped[int] = mapped_column(nullable=False)
+    content_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     source: Mapped[str] = mapped_column(String(32), default="report_page", nullable=False)  # report_page / metric_input / chat
     status: Mapped[str] = mapped_column(String(16), default="uploaded", nullable=False)
     is_redacted: Mapped[bool] = mapped_column(default=False, nullable=False)
@@ -328,3 +332,12 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class DraftReceipt(Base):
+    """A retry of the same confirmed chat turn must not repeat its writes."""
+    __tablename__ = "draft_receipts"
+
+    draft_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    member_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("family_members.id", ondelete="CASCADE"))
+    digest: Mapped[str] = mapped_column(String(64))

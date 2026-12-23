@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+from app.core.utils import beijing_today
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -168,10 +169,10 @@ async def collect_result(
 
         result = json.loads(raw)
     except json.JSONDecodeError:
-        logger.warning("Result collection LLM returned non-JSON: %s", raw[:200])
+        logger.warning("Result collection LLM returned non-JSON")
         return {"sufficient": True, "followup": None, "task_action": None, "metrics_saved": 0}
     except Exception:  # noqa: BLE001
-        logger.exception("Result collection LLM call failed")
+        logger.error("Result collection LLM call failed")
         return {"sufficient": True, "followup": None, "task_action": None, "metrics_saved": 0}
 
     metrics_saved = 0
@@ -196,7 +197,7 @@ async def collect_result(
                 db.add(record)
                 metrics_saved += 1
             except (ValueError, TypeError):
-                logger.warning("Could not convert metric value %s to float", value)
+                logger.warning("Could not convert metric value to float")
 
     # Process task action
     task_action = result.get("task_action", {})
@@ -232,7 +233,7 @@ async def collect_result(
                     if task.due_date:
                         task.due_date = task.due_date + timedelta(days=days)
                     else:
-                        task.due_date = date.today() + timedelta(days=days)
+                        task.due_date = beijing_today() + timedelta(days=days)
 
     # Create new tasks if specified
     for nt in result.get("new_tasks", []):

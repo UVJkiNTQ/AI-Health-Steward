@@ -1,8 +1,9 @@
+import { ageAt, beijingDay, latestMetrics } from '@/lib/healthDates'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { membersApi, metricsApi, profileApi, tasksApi } from '@/lib/api'
 import { useMemberStore } from '@/stores/memberStore'
-import type { FamilyMember, MetricRecord } from '@/types'
+import type { FamilyMember } from '@/types'
 
 function relationshipLabel(rel?: string): string {
   const map: Record<string, string> = {
@@ -18,59 +19,37 @@ function relationshipLabel(rel?: string): string {
   return map[rel ?? ''] ?? rel ?? '成员'
 }
 
-function memberAge(m: FamilyMember): number | null {
-  if (!m.birth_date) return null
-  const b = new Date(m.birth_date)
-  if (Number.isNaN(b.getTime())) return null
-  const now = new Date()
-  let age = now.getFullYear() - b.getFullYear()
-  const mdiff = now.getMonth() - b.getMonth()
-  if (mdiff < 0 || (mdiff === 0 && now.getDate() < b.getDate())) age--
-  return age
-}
-
 function MemberCard({ member }: { member: FamilyMember }) {
   const navigate = useNavigate()
   const setCurrentMember = useMemberStore((s) => s.setCurrentMember)
 
   // 拉取该成员的指标与画像，聚合异常/危急/完整度
-  const { data: metrics = [] } = useQuery({
+  const { data: metrics = [], status: status0 } = useQuery({
     queryKey: ['metrics', member.id],
-    queryFn: () => metricsApi.list(member.id),
+    queryFn: () => metricsApi.list(member.id, true),
     enabled: !!member.id,
   })
-  const { data: profile } = useQuery({
+  const { data: profile, status: status1 } = useQuery({
     queryKey: ['profile', member.id],
     queryFn: () => profileApi.get(member.id),
     enabled: !!member.id,
   })
-  const { data: tasks = [] } = useQuery({
+  const { data: tasks = [], status: status2 } = useQuery({
     queryKey: ['tasks', member.id],
     queryFn: () => tasksApi.list(member.id, 'open'),
     enabled: !!member.id,
   })
 
-  const today = new Date()
-  const overdueTasks = tasks.filter((t) => t.due_date && new Date(t.due_date) < today)
+  const states = [status0, status1, status2]
+  if (states.includes('error')) return <p role="alert" className="p-5 text-red-700">健康数据加载失败，无法判断状态，请刷新重试。</p>
+  if (states.includes('pending')) return <p className="p-5">正在加载健康数据…</p>
+  const today = beijingDay()
+  const overdueTasks = tasks.filter((t) => t.due_date && t.due_date < today)
   const criticalTasks = tasks.filter((t) => t.priority === 'critical')
   const taskCount = tasks.length
   void criticalTasks
 
-  // Alert counts are scoped to the latest reading per metric within a recent
-  // window. Counting every historical record kept the card permanently red long
-  // after a critical value had been resolved — the fastest way to teach a user
-  // to ignore the alert. Dashboard already used the latest-per-metric view.
-  const ALERT_WINDOW_DAYS = 14
-  const alertCutoff = Date.now() - ALERT_WINDOW_DAYS * 86400000
-  const latestByMetric = new Map<string, MetricRecord>()
-  for (const r of metrics) {
-    if (new Date(r.measured_at).getTime() < alertCutoff) continue
-    const prev = latestByMetric.get(r.metric_name)
-    if (!prev || new Date(r.measured_at) > new Date(prev.measured_at)) {
-      latestByMetric.set(r.metric_name, r)
-    }
-  }
-  const recentLatest = [...latestByMetric.values()]
+  const recentLatest = latestMetrics(metrics)
   const critical = recentLatest.filter((r) => r.is_critical)
   const abnormal = recentLatest.filter((r) => r.is_abnormal && !r.is_critical)
   const hasProfileData =
@@ -79,6 +58,7 @@ function MemberCard({ member }: { member: FamilyMember }) {
       profile.medications.length > 0 ||
       profile.allergies.length > 0 ||
       profile.lifestyles.length > 0 ||
+      profile.family_history.length > 0 ||
       profile.surgeries.length > 0 ||
       profile.vaccinations.length > 0)
 
@@ -87,7 +67,7 @@ function MemberCard({ member }: { member: FamilyMember }) {
     navigate('/dashboard')
   }
 
-  const age = memberAge(member)
+  const age = ageAt(member.birth_date)
 
   return (
     <button
@@ -160,7 +140,7 @@ function MemberCard({ member }: { member: FamilyMember }) {
         ) : !hasProfileData && metrics.length === 0 ? (
           <span className="text-slate-400">暂无数据，点击开始记录</span>
         ) : (
-          <span className="text-emerald-600">状态平稳 ✓</span>
+          <span className="text-emerald-600">最新记录未标记异常</span>
         )}
       </div>
     </button>
@@ -169,11 +149,12 @@ function MemberCard({ member }: { member: FamilyMember }) {
 
 export default function Home() {
   const navigate = useNavigate()
-  const { data: members = [] } = useQuery({
+  const { data: members = [], status: status3 } = useQuery({
     queryKey: ['members'],
     queryFn: membersApi.list,
   })
 
+  if (status3 !== 'success') return <p className="p-5">{status3 === 'error' ? '成员加载失败，请刷新重试' : '正在加载成员…'}</p>
   return (
     <div className="space-y-6 p-6">
       <header>

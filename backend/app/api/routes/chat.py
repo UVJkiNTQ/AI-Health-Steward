@@ -43,7 +43,7 @@ async def _compress_memory_in_background(member_id: int, router: ModelRouter) ->
             await maybe_compact_memory(db, router, member_id, "webui")
             await db.commit()
     except Exception:  # noqa: BLE001
-        logger.exception("Background memory compaction failed for member %s", member_id)
+        logger.error("Background memory compaction failed for member %s", member_id)
 
 MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20MB
 MAX_TOTAL_REDACTED_SIZE = 50 * 1024 * 1024  # 50MB
@@ -176,6 +176,16 @@ async def chat_history(
     if has_more:
         rows = rows[:limit]
     rows.reverse()  # back to ascending order
+    def visible(row):
+        if getattr(row, "source", None) != "proactive" or not getattr(row, "metadata_json", None):
+            return True
+        from datetime import datetime, timedelta, timezone
+        meta = json.loads(row.metadata_json)
+        if meta.get("postponed_at"):
+            resume = datetime.fromisoformat(meta["postponed_at"]) + timedelta(days=meta.get("postponed_days", 1))
+            return resume <= datetime.now(timezone.utc)
+        return True
+
     messages = [
         HistoryMessage(
             id=r.id,
@@ -186,7 +196,7 @@ async def chat_history(
             message_type=r.message_type if hasattr(r, 'message_type') else "normal",
             metadata=json.loads(r.metadata_json) if hasattr(r, 'metadata_json') and r.metadata_json else None,
         )
-        for r in rows
+        for r in rows if visible(r)
     ]
     return ChatHistoryResponse(messages=messages, has_more=has_more)
 
@@ -225,10 +235,10 @@ async def chat(
     except ProviderNotConfiguredError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
-        logger.exception("Chat failed")
+        logger.error("Chat failed")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"AI 服务暂时不可用: {e}",
+            detail="AI 服务暂时不可用，请稍后重试",
         )
     return ChatResponse(
         reply=reply,
@@ -281,8 +291,8 @@ async def chat_stream(
             err = json.dumps({"error": str(e)}, ensure_ascii=False)
             yield f"data: {err}\n\n"
         except Exception as e:
-            logger.exception("Stream chat failed")
-            err = json.dumps({"error": f"AI 服务暂时不可用: {e}"}, ensure_ascii=False)
+            logger.error("Stream chat failed")
+            err = json.dumps({"error": "AI 服务暂时不可用，请稍后重试"}, ensure_ascii=False)
             yield f"data: {err}\n\n"
         # 先发送 [DONE] 解除前端"持续输出"状态; 长期记忆压缩走后台任务,
         # 不阻塞流式收尾, 连接在 DONE 后立即关闭.
@@ -292,7 +302,7 @@ async def chat_stream(
             _background_tasks.add(task)
             task.add_done_callback(_background_tasks.discard)
         except Exception:  # noqa: BLE001
-            logger.exception("Could not schedule background memory compaction for member %s", member_id)
+            logger.error("Could not schedule background memory compaction for member %s", member_id)
 
     return StreamingResponse(
         event_generator(),
@@ -339,6 +349,7 @@ async def _run_async_chat(
             )
             reply_parts: list[str] = []
             report_data: dict | None = None
+            risk = {}
 
             async for event_type, data in service.chat_stream(
                 member_id=member_id,
@@ -348,6 +359,8 @@ async def _run_async_chat(
             ):
                 if event_type == "delta":
                     reply_parts.append(data)
+                elif event_type == "risk":
+                    risk = json.loads(data)
                 elif event_type == "report":
                     try:
                         report_data = json.loads(data) if isinstance(data, str) else data
@@ -360,6 +373,7 @@ async def _run_async_chat(
                 "member_id": member_id,
                 "status": "done",
                 "reply": "".join(reply_parts),
+                **risk,
                 "report": report_data,
                 "error": None,
                 "created_at": _time.time(),
@@ -375,7 +389,7 @@ async def _run_async_chat(
             "created_at": _time.time(),
         }
     except Exception as e:
-        logger.exception("Async chat task %s failed", task_id)
+        logger.error("Async chat task %s failed", task_id)
         _async_chat_tasks[task_id] = {
             "member_id": member_id,
             "status": "error",
@@ -444,3 +458,41 @@ async def get_chat_task(
         "report": task["report"],
         "error": task["error"],
     }
+
+
+class ConfirmDraft(BaseModel):
+    data_type: str
+    metric_name: str | None = None
+    value: float | None = Field(None, allow_inf_nan=False)
+    unit: str | None = Field(None, max_length=32)
+    measured_at: str | None = None
+    description: str | None = Field(None, max_length=2000)
+    context: str | None = Field(None, max_length=200)
+
+
+@router.post("/{member_id}/chat/confirm")
+async def confirm_chat_draft(member_id: int, draft_id: str, items: list[ConfirmDraft], db: AsyncSession = Depends(get_db)):
+    from app.services.tools.extract_and_save import ExtractAndSaveTool
+
+    await _ensure_member(db, member_id)
+    if not 1 <= len(items) <= 30:
+        raise HTTPException(422, "请选择 1 至 30 条记录")
+    import hashlib
+    import re
+    from app.models.health import DraftReceipt
+    if not re.fullmatch("[0-9a-f]{32}", draft_id):
+        raise HTTPException(422, "无效的草稿编号")
+    digest = hashlib.sha256(json.dumps([item.model_dump() for item in items], sort_keys=True).encode()).hexdigest()
+    await db.execute(select(FamilyMember.id).where(FamilyMember.id == member_id).with_for_update())
+    receipt = await db.get(DraftReceipt, draft_id)
+    if receipt:
+        if receipt.member_id != member_id or receipt.digest != digest:
+            raise HTTPException(409, "草稿已提交，归属或内容不一致")
+        return {"saved": len(items)}
+    db.add(DraftReceipt(member_id=member_id, draft_id=draft_id, digest=digest))
+    for item in items:
+        result = await ExtractAndSaveTool().execute(db, member_id, **item.model_dump(exclude_none=True))
+        if not result.get("saved"):
+            raise HTTPException(422, result.get("error", "请核对记录"))
+    await db.commit()
+    return {"saved": len(items)}

@@ -40,11 +40,12 @@ class QueryMetricsTool(HealthTool):
         self, db: AsyncSession, member_id: int, **kwargs: Any
     ) -> dict[str, Any]:
         metric_name: str | None = kwargs.get("metric_name")
-        limit: int = kwargs.get("limit", 10)
+        limit = max(1, min(100, int(kwargs.get("limit", 10))))
 
         stmt = select(MetricRecord).where(MetricRecord.member_id == member_id)
         if metric_name:
-            stmt = stmt.where(MetricRecord.metric_name == metric_name)
+            stmt = stmt.where((MetricRecord.metric_name == metric_name) |
+                              MetricRecord.metric_name.endswith(":" + metric_name, autoescape=True))
         stmt = stmt.order_by(MetricRecord.measured_at.desc()).limit(limit)
 
         result = await db.execute(stmt)
@@ -59,7 +60,7 @@ class QueryMetricsTool(HealthTool):
             "metrics": [
                 {
                     "metric_name": r.metric_name,
-                    "value": r.value,
+                    "value": r.text_value or r.value,
                     "unit": r.unit,
                     "measured_at": r.measured_at.isoformat() if r.measured_at else None,
                     "is_abnormal": r.is_abnormal,

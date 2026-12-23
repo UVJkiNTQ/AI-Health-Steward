@@ -1,7 +1,7 @@
-import { useState, useRef } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { BASE_URL, reportsApi, type ReportRecord } from '@/lib/api'
+import { apiFetch, BASE_URL, reportsApi, type ReportRecord } from '@/lib/api'
 import { useMemberStore } from '@/stores/memberStore'
 import ReportConfirmModal from '@/components/ReportConfirmModal'
 import RedactionModal from '@/components/RedactionModal'
@@ -30,7 +30,7 @@ function formatFileSize(bytes: number): string {
 function formatDate(iso: string): string {
   if (!iso) return '--'
   const d = new Date(iso)
-  return d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
+  return d.toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 }
 
 export default function Reports() {
@@ -58,7 +58,12 @@ export default function Reports() {
   const uploadMutation = useMutation({
     mutationFn: ({ memberId, file, redactedFiles }: { memberId: number; file: File; redactedFiles?: File[] }) =>
       reportsApi.upload(memberId, file, 'report_page', redactedFiles),
+    onError: (e, variables) => {
+      setFileError(e.message)
+      void queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
+    },
     onSuccess: (_data, variables) => {
+      if (_data && "status" in _data && _data.status === "rejected") setFileError("报告解析不完整，请重试")
       queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
     },
   })
@@ -66,7 +71,12 @@ export default function Reports() {
   const deleteMutation = useMutation({
     mutationFn: ({ memberId, reportId }: { memberId: number; reportId: number }) =>
       reportsApi.delete(memberId, reportId),
+    onError: (e, variables) => {
+      setFileError(e.message)
+      void queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
+    },
     onSuccess: (_data, variables) => {
+      if (_data && "status" in _data && _data.status === "rejected") setFileError("报告解析不完整，请重试")
       queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
     },
   })
@@ -74,7 +84,12 @@ export default function Reports() {
   const retryMutation = useMutation({
     mutationFn: ({ memberId, reportId }: { memberId: number; reportId: number }) =>
       reportsApi.retry(memberId, reportId),
+    onError: (e, variables) => {
+      setFileError(e.message)
+      void queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
+    },
     onSuccess: (_data, variables) => {
+      if (_data && "status" in _data && _data.status === "rejected") setFileError("报告解析不完整，请重试")
       queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
     },
   })
@@ -82,7 +97,12 @@ export default function Reports() {
   const cancelMutation = useMutation({
     mutationFn: ({ memberId, reportId }: { memberId: number; reportId: number }) =>
       reportsApi.cancel(memberId, reportId),
+    onError: (e, variables) => {
+      setFileError(e.message)
+      void queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
+    },
     onSuccess: (_data, variables) => {
+      if (_data && "status" in _data && _data.status === "rejected") setFileError("报告解析不完整，请重试")
       queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
     },
   })
@@ -191,7 +211,7 @@ export default function Reports() {
                       <span className="material-symbols-rounded text-slate-400">picture_as_pdf</span>
                     </div>
                   ) : (
-                    <img
+                    <ReportImage
                       src={`${BASE_URL}/members/${currentMemberId}/reports/${r.id}/file`}
                       alt={r.file_name}
                       className="h-12 w-12 shrink-0 cursor-pointer rounded-field object-cover ring-1 ring-slate-200 transition hover:ring-primary"
@@ -322,7 +342,7 @@ export default function Reports() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-8"
           onClick={() => setPreviewImage(null)}
         >
-          <img
+          <ReportImage
             src={previewImage}
             alt="报告原图"
             className="max-h-full max-w-full rounded-lg object-contain"
@@ -338,4 +358,26 @@ export default function Reports() {
       )}
     </div>
   )
+}
+
+function ReportImage({ src, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) {
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    if (!src) return
+    const controller = new AbortController()
+    let objectUrl: string | undefined
+    setUrl(undefined)
+    apiFetch(src, { signal: controller.signal }).then(async res => {
+      if (!res.ok) return
+      const blob = await res.blob()
+      if (controller.signal.aborted) return
+      objectUrl = URL.createObjectURL(blob)
+      setUrl(objectUrl)
+    }).catch(() => setUrl(undefined))
+    return () => {
+      controller.abort()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [src])
+  return <img {...props} src={url} />
 }

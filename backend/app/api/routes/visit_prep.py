@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 
+from app.core.security import rate_limited
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -85,7 +86,7 @@ async def suggest_department(
     return SuggestDeptResponse(**result)
 
 
-@router.post("/{member_id}/visit-prep", response_model=VisitPrepResponse)
+@router.post("/{member_id}/visit-prep", dependencies=[Depends(rate_limited("visit_prep", 10))], response_model=VisitPrepResponse)
 async def create_visit_prep(
     member_id: int,
     body: VisitPrepRequest,
@@ -94,6 +95,10 @@ async def create_visit_prep(
 ) -> VisitPrepResponse:
     """Generate structured pre-visit guidance. Results are NOT persisted."""
     await _ensure_member(db, member_id)
+    from app.services.consultation import urgent_response
+    if urgent := urgent_response(body.chief_complaint):
+        return VisitPrepResponse(chief_complaint=body.chief_complaint, department="急诊科",
+                                 summary=urgent, checklist=[], questions=[], metrics_trend=[])
     result = await generate_visit_prep(
         db=db,
         router=model_router,

@@ -1,6 +1,7 @@
 """Tests for separated original vs. redacted report image storage and LLM dispatch."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import base64
 import io
 import json
@@ -27,7 +28,7 @@ def _make_png_bytes(color: tuple[int, int, int], size: tuple[int, int] = (40, 40
 def _avg_rgb_from_data_url(data_url: str) -> tuple[float, float, float]:
     _, b64 = data_url.split(",", 1)
     img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
-    pixels = list(img.getdata())
+    pixels = list(img.get_flattened_data())
     n = len(pixels)
     return (
         sum(p[0] for p in pixels) / n,
@@ -310,7 +311,7 @@ def test_review_regressions(tmp_path: Path):
         "生活方式": {"smoking": {"status": "从不吸烟"}},
         "既往史与现病史": {"medical_history": []},
         "家族史": {"family_history": []},
-        "近期检查记录": {"recent_exams": [{"name": "血常规", "measured_at": "2026-12-01T08:00:00+00:00", "is_abnormal": False}]},
+        "近期检查记录": {"recent_exams": [{"name": "血常规", "measured_at": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(), "is_abnormal": False}]},
         "特殊状态": {},
     })
     assert "lung_func" not in res["candidates"]

@@ -110,7 +110,7 @@ async def generate_and_store_embedding(
     try:
         embedding = await provider.embed(chunk_text)
     except Exception as e:
-        logger.error("Embedding generation failed for report %s: %s", report.id, e)
+        logger.error("Embedding generation failed for report %s: %s", report.id, type(e).__name__)
         return None
 
     # Validate the dimension before touching the DB. report_chunks.embedding is
@@ -171,7 +171,7 @@ async def search_reports(
     try:
         query_embedding = await provider.embed(query)
     except Exception as e:
-        logger.error("Query embedding failed: %s", e)
+        logger.error("Query embedding failed: %s", type(e).__name__)
         return []
 
     if not query_embedding or len(query_embedding) != EMBEDDING_DIM:

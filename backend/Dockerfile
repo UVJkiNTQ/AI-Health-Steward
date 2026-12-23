@@ -34,14 +34,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc libpq-dev curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
+COPY requirements.lock requirements.txt
 RUN pip install --upgrade pip && pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
 
 COPY . .
+RUN useradd --uid 1000 --create-home steward && mkdir -p /app/uploads /app/userdata \
+    && chown steward:steward /app /app/uploads /app/userdata
+USER steward
 
 EXPOSE 8000
 
 # Auto-run database migrations on startup, then start the server.
 # This ensures tables are created before the app accepts requests,
 # so users don't need to manually run `alembic upgrade head`.
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "umask 077 && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]

@@ -30,6 +30,8 @@ EXTRACT_PROMPT = """\
       "unit": "单位",
       "reference_lower": 参考下限数值或null,
       "reference_upper": 参考上限数值或null,
+      "measured_at": "每次实际测量的完整日期时间 ISO 8601，同一项多次测量分别列出，未注明则为null",
+      "is_critical": "仅原报告明确标注危急值时为true，不推测，否则false",
       "is_abnormal": true或false
     }
   ],
@@ -55,6 +57,8 @@ EXTRACT_PROMPT = """\
       "unit": "单位",
       "reference_lower": 参考下限或null,
       "reference_upper": 参考上限或null,
+      "measured_at": "每次实际测量的完整日期时间 ISO 8601，同一项多次测量分别列出，未注明则为null",
+      "is_critical": "仅原报告明确标注危急值时为true，不推测，否则false",
       "is_abnormal": true或false
     }
   ],
@@ -65,6 +69,8 @@ EXTRACT_PROMPT = """\
       "value_num": "可量化的数值或文本（复合值如 375/411 用文本）或null，如 P-R间期189则填189",
       "unit": "数值的单位或null，如 ms/mm",
       "conclusion": "检查结论或建议或null，如 建议随诊/考虑良性 等",
+      "measured_at": "每次实际测量的完整日期时间 ISO 8601，同一项多次测量分别列出，未注明则为null",
+      "is_critical": "仅原报告明确标注危急值时为true，不推测，否则false",
       "is_abnormal": "true表示该检查发现有异常（如结节、囊肿、心律失常），false表示正常（如窦性心律、正常范围心电图、视力正常）"
     }
   ],

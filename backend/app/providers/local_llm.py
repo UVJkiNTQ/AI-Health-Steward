@@ -106,8 +106,8 @@ class LocalLLMProvider(ModelProvider):
             data = resp.json()
 
         choices = data.get("choices") or []
-        if not choices:
-            return ModelResponse(content="", tool_calls=None, finish_reason="stop", usage=data.get("usage"))
+        if data.get("error") or not choices or choices[0].get("finish_reason") in {"length", "content_filter", "error"}:
+            raise ValueError("模型响应不完整或被过滤，请重试")
         choice = choices[0]
         message = choice.get("message") or {}
         tool_calls = None
@@ -158,6 +158,8 @@ class LocalLLMProvider(ModelProvider):
                     except json.JSONDecodeError:
                         continue
                     choices = data.get("choices") or []
+                    if data.get("error") or (choices and choices[0].get("finish_reason") in {"length", "content_filter", "error"}):
+                        raise ValueError("模型响应不完整或被过滤，请重试")
                     if not choices:
                         continue
                     delta = choices[0].get("delta") or {}
@@ -176,4 +178,4 @@ class LocalLLMProvider(ModelProvider):
                 return {"status": "error", "latency_ms": ms, "error": f"HTTP {resp.status_code}"}
         except Exception as e:
             ms = int((time.monotonic() - t0) * 1000)
-            return {"status": "error", "latency_ms": ms, "error": str(e)}
+            return {"status": "error", "latency_ms": ms, "error": type(e).__name__}

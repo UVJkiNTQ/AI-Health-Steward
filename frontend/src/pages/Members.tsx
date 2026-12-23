@@ -172,7 +172,7 @@ export default function Members() {
       {deleteTarget && (
         <ConfirmDialog
           title="删除家庭成员"
-          message={`确定要删除「${deleteTarget.name}」吗？该操作将删除其所有健康画像数据，且不可恢复。建议先导出数据。`}
+          message={`确定要删除「${deleteTarget.name}」吗？成员及其资料将被隐藏，数据仍保存在数据库中。`}
           onConfirm={() => deleteMutation.mutate(deleteTarget.id)}
           onCancel={() => setDeleteTarget(null)}
           loading={deleteMutation.isPending}
@@ -199,7 +199,6 @@ function MemberFormModal({ editing, onSubmit, onClose, loading, error }: MemberF
     birth_date: editing?.birth_date ?? '',
     relationship: editing?.relationship ?? ('self' as Relationship),
     blood_type: editing?.blood_type ?? 'unknown',
-    phone: editing?.phone ?? '',
   })
 
   const handleChange = <K extends keyof FamilyMemberInput>(
@@ -279,14 +278,6 @@ function MemberFormModal({ editing, onSubmit, onClose, loading, error }: MemberF
               </select>
             </Field>
 
-            <Field label="电话">
-              <input
-                type="tel"
-                value={form.phone ?? ''}
-                onChange={(e) => handleChange('phone', e.target.value)}
-                className="input-base"
-              />
-            </Field>
           </div>
 
           {error && (

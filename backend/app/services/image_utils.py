@@ -45,12 +45,12 @@ JPEG_QUALITY = 80
 
 def _compress_image_bytes(raw: bytes, mime: str) -> bytes:
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         logger.warning("Pillow not installed, skipping compression")
         return raw
 
-    img = Image.open(io.BytesIO(raw))
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw), formats=("JPEG", "PNG", "WEBP")))
     if img.mode != "RGB":
         img = img.convert("RGB")
 
@@ -58,7 +58,7 @@ def _compress_image_bytes(raw: bytes, mime: str) -> bytes:
     long_edge = max(w, h)
     if long_edge > MAX_LONG_EDGE:
         scale = MAX_LONG_EDGE / long_edge
-        img = img.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+        img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
 
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=JPEG_QUALITY, optimize=True)
@@ -82,7 +82,11 @@ def _pdf_to_images(raw: bytes) -> list[bytes]:
 
     images: list[bytes] = []
     with fitz.open(stream=raw, filetype="pdf") as doc:
+        if not 1 <= len(doc) <= 50:
+            raise ValueError("PDF 页数须为 1 至 50 页")
         for page in doc:
+            if page.rect.width * page.rect.height * 4 > 16000000 or max(page.rect.width, page.rect.height) > 8192:
+                raise ValueError("PDF 页面尺寸过大")
             mat = fitz.Matrix(2, 2)
             pix = page.get_pixmap(matrix=mat)
             png_bytes = pix.tobytes("png")
@@ -206,14 +210,6 @@ def merge_extractions(batches: list[dict]) -> dict:
         return batches[0]
 
     merged: dict = {}
-    # list fields: concat + dedupe by composite key where needed
-    _KEY_FIELDS: dict[str, str | tuple[str, ...]] = {
-        "metrics": ("metric_name", "value"),
-        "diagnoses": "disease_name",
-        "medications": "drug_name",
-        "lab_tests": ("report_name", "test_name"),
-        "exam_findings": ("finding_category", "finding_desc"),
-    }
     for field in _LIST_FIELDS:
         items = []
         for b in batches:
@@ -221,7 +217,7 @@ def merge_extractions(batches: list[dict]) -> dict:
             if isinstance(v, list):
                 items.extend(v)
         if items:
-            merged[field] = _dedupe(items, key_field=_KEY_FIELDS.get(field))
+            merged[field] = _dedupe(items)
         else:
             merged[field] = []
     # scalar fields: first non-null
@@ -233,56 +229,60 @@ def merge_extractions(batches: list[dict]) -> dict:
     return merged
 
 
-# Reduce 阶段提示词：让文本模型对多批次提取结果做智能整合
-_REDUCE_PROMPT = """\
-你是一个医疗报告数据整合助手。一份多页体检报告被分成多个批次分别提取，现在需要你将所有批次的结果整合为一份完整、无重复的报告数据。
-
-整合规则：
-1. **合并重复项**：同一个指标/诊断/检查可能在多个批次中出现（例如总结页和详情页都提到了甲状腺囊肿），必须合并为一条，保留信息最完整、数值最精确的那个版本
-2. **不要丢弃数据**：如果两条记录描述的是同一指标但补充信息不同（如一条有数值一条有建议），合并时应保留所有非空字段
-3. **消除矛盾**：如果两条记录数值矛盾，保留更精确/更具体的那个（如 4*3mm 优于 无数值）
-4. **统一摘要**：将各批次的 summary 合并为一段连贯、完整的报告摘要，不要遗漏任何异常发现
-5. **输出格式**：返回与输入相同的 JSON 结构，不要包含 markdown 代码块标记
-
-请直接输出整合后的 JSON。"""
-
-
-async def reduce_extraction(
-    merged_data: dict,
-    text_provider,
+async def _extract_batch(
+    provider,
+    prompt: str,
+    batch: list[str],
+    page_hint: str,
+    report_id: int,
 ) -> dict:
-    """Use a text LLM to intelligently consolidate multi-batch extraction results.
+    """Extract structured JSON from one batch of image data URLs.
 
-    This is the 'reduce' step in a map-reduce pipeline:
-    - Map: each batch of PDF pages → structured JSON (done by extract_batch)
-    - Merge: concat + simple dedupe (done by merge_extractions)
-    - Reduce: text LLM consolidates duplicates, resolves conflicts, unifies summary
-
-    Args:
-        merged_data: The merged JSON from merge_extractions()
-        text_provider: A text model provider with .chat() method
-
-    Returns:
-        Consolidated dict with duplicates merged and conflicts resolved.
+    Retries up to 3 times with a short backoff. Shared by the upload and retry
+    paths so both honour the multimodal model's per-request image limit.
     """
+    import asyncio
+
     from app.providers.base import Message
 
-    raw_input = json.dumps(merged_data, ensure_ascii=False, indent=2)
-    messages = [
-        Message(role="system", content=_REDUCE_PROMPT),
-        Message(role="user", content=f"以下是多批次提取后合并的原始数据（可能有重复和矛盾）：\n\n{raw_input}"),
+    user_content: list[dict] = [
+        {"type": "text", "text": f"请解析这份健康报告{page_hint}并提取结构化数据, 只提取本批图片中出现的数据, 用相同JSON格式"},
     ]
-    try:
-        response = await text_provider.chat(messages, temperature=0.1, max_tokens=4096)
-        result = parse_model_json(response.content)
-        if isinstance(result, dict):
-            logger.info("Reduce step: successfully consolidated %d metrics → %d, %d lab_tests → %d, %d exam_findings → %d",
-                        len(merged_data.get("metrics", [])), len(result.get("metrics", [])),
-                        len(merged_data.get("lab_tests", [])), len(result.get("lab_tests", [])),
-                        len(merged_data.get("exam_findings", [])), len(result.get("exam_findings", [])))
-            return result
-        logger.warning("Reduce step: model returned non-dict, falling back to merged data")
-        return merged_data
-    except Exception as e:
-        logger.warning("Reduce step failed (%s), falling back to merged data", e)
-        return merged_data
+    for url in batch:
+        user_content.append({"type": "image_url", "image_url": {"url": url}})
+    messages = [
+        Message(role="system", content=prompt),
+        Message(role="user", content=user_content),
+    ]
+    last_err = None
+    for attempt in range(3):
+        try:
+            response = await provider.chat(messages, temperature=0.1, max_tokens=4096)
+            # P0-3: unified JSON parsing
+            return parse_model_json(response.content)
+        except Exception as e:
+            last_err = e
+            logger.warning(
+                "Extraction attempt %d failed for report %s: %s", attempt + 1, report_id, type(e).__name__
+            )
+            if attempt < 2:
+                await asyncio.sleep(2)
+    raise last_err if last_err else RuntimeError("extraction failed")
+
+
+async def extract_pages(provider, prompt: str, data_urls: list[str], report_id: int) -> dict:
+    """Fail the entire report if any page batch fails, including during retry."""
+    from app.services.extraction_rules import normalize_extraction
+
+    batches = chunk_data_urls(data_urls)
+    if not batches:
+        raise ValueError("报告没有可解析的页面")
+    results = []
+    for index, batch in enumerate(batches):
+        first = index * MAX_IMAGES_PER_ROUND + 1
+        hint = f"(第{first}-{first + len(batch) - 1}页)" if len(batches) > 1 else ""
+        result = await _extract_batch(provider, prompt, batch, hint, report_id)
+        if not isinstance(result, dict) or not result:
+            raise ValueError("报告页面解析结果为空")
+        results.append(result)
+    return normalize_extraction(merge_extractions(results))

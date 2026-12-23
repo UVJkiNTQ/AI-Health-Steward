@@ -70,9 +70,9 @@ function TrendTable({ s }: { s: HealthSummary }) {
               </td>
               <td className="px-3 py-2">
                 {t.direction === 'up' ? (
-                  <span className="text-red-600">↑ {Math.abs(t.delta ?? 0)}</span>
+                  <span className="text-slate-600">↑ {Math.abs(t.delta ?? 0)}</span>
                 ) : t.direction === 'down' ? (
-                  <span className="text-emerald-600">↓ {Math.abs(t.delta ?? 0)}</span>
+                  <span className="text-slate-600">↓ {Math.abs(t.delta ?? 0)}</span>
                 ) : (
                   <span className="text-slate-400">→ 平稳</span>
                 )}

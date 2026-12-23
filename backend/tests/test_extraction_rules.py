@@ -1,14 +1,14 @@
 from app.services.extraction_rules import ALLOWED_METRIC_NAMES, filter_metrics, normalize_extraction
 
 
-def test_filter_metrics_keeps_only_fixed_tab_names():
+def test_filter_metrics_keeps_supported_lipids():
     metrics = [
         {"metric_name": "systolic_blood_pressure", "value": 120},
         {"metric_name": "pr_interval", "value": 189},
         {"metric_name": "total_cholesterol", "value": 5.0},
     ]
     result = filter_metrics(metrics)
-    assert [m["metric_name"] for m in result] == ["systolic_blood_pressure"]
+    assert [m["metric_name"] for m in result] == ["systolic_blood_pressure", "total_cholesterol"]
 
 
 def test_allowed_names_cover_fixed_tabs():

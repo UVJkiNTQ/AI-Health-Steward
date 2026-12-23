@@ -10,7 +10,7 @@ from app.providers.base import Message
 from app.services.consultation import ConsultationService
 
 
-pytestmark = pytest.mark.asyncio
+
 
 
 def _chat_message(id, role, content, source="webui"):
@@ -29,6 +29,7 @@ def _execute_result(rows):
     return result
 
 
+@pytest.mark.asyncio
 class TestLoadRecentHistory:
     """The webui is a single continuous stream: context = recent 50 webui msgs."""
 

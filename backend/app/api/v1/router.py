@@ -20,7 +20,7 @@ from app.api.routes import visit_prep
 from app.api.routes import proactive
 from app.api.routes import pairing
 
-# Business API: requires require_auth (localhost or paired device token)
+# Business API: requires require_auth (global or paired device token)
 api_router = APIRouter(
     prefix="/api/v1",
     dependencies=[Depends(require_auth)],
@@ -33,14 +33,14 @@ api_router.include_router(profile.router)
 api_router.include_router(reports.router)
 api_router.include_router(lab_comparison.router)
 api_router.include_router(checkup.router)
-api_router.include_router(feishu.router)
+
 api_router.include_router(tasks.router)
 api_router.include_router(summaries.router)
 api_router.include_router(scales.router)
 api_router.include_router(visit_prep.router)
 api_router.include_router(proactive.router)
 
-# Admin-only API: requires require_admin (localhost or global AUTH_TOKEN only)
+# Admin-only API: requires require_admin (global AUTH_TOKEN only)
 # Paired mobile devices CANNOT access these endpoints — protects API keys,
 # provider config, and data wipe operations.
 admin_router = APIRouter(
@@ -48,6 +48,7 @@ admin_router = APIRouter(
     dependencies=[Depends(require_admin)],
 )
 admin_router.include_router(settings.router)
+admin_router.include_router(feishu.router)
 
 # Pairing endpoints — no require_auth (they handle their own auth)
 pairing_router = APIRouter(prefix="/api/v1")

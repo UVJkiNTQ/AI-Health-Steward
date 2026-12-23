@@ -30,7 +30,7 @@ class QueryAbnormalTool(HealthTool):
                 MetricRecord.member_id == member_id,
                 MetricRecord.is_abnormal.is_(True),
             )
-            .order_by(MetricRecord.measured_at.desc())
+            .order_by(MetricRecord.measured_at.desc()).limit(100)
         )
         result = await db.execute(stmt)
         records = result.scalars().all()
@@ -44,7 +44,7 @@ class QueryAbnormalTool(HealthTool):
             "abnormal_metrics": [
                 {
                     "metric_name": r.metric_name,
-                    "value": r.value,
+                    "value": r.text_value or r.value,
                     "unit": r.unit,
                     "measured_at": r.measured_at.isoformat() if r.measured_at else None,
                     "is_critical": r.is_critical,

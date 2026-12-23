@@ -1,7 +1,8 @@
 """Seed demo data for quick trial.
 
 Usage:
-    docker exec health-steward-backend python -m scripts.seed_demo_data
+    cd backend  # Use only a disposable development database.
+    python -m scripts.seed_demo_data
 
 Creates a demo family with 2 members and sample health data.
 Safe to run multiple times (idempotent by member name).

@@ -1,0 +1,6 @@
+-r requirements.txt
+# ===== Dev =====
+pytest>=9,<10
+pytest-asyncio>=1,<2
+
+aiosqlite>=0.20,<1

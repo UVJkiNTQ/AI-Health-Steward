@@ -6,9 +6,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-health_steward}
       POSTGRES_USER: ${POSTGRES_USER:-health}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "15432:5432"
+      - "127.0.0.1:15432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -22,7 +22,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: health-steward-backend
-    env_file: backend/.env
+    user: "${STEWARD_UID:-1000}:${STEWARD_GID:-1000}"
     environment:
       # Docker Desktop / bind mount 下 watchfiles 的文件事件监听不可靠,
       # 会导致 uvicorn --reload 检测不到代码变化(reload 后仍跑旧代码,
@@ -30,7 +30,7 @@ services:
       WATCHFILES_FORCE_POLLING: "true"
       USERDATA_DIR: "/app/userdata"
     ports:
-      - "18000:8000"
+      - "127.0.0.1:18000:8000"
     # Lets the container reach services running on the host (e.g. Ollama).
     # Without this, `host.docker.internal` does not resolve on plain Linux, so
     # LOCAL_LLM_BASE=http://host.docker.internal:11434/v1 cannot work there.
@@ -39,21 +39,23 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./backend:/app
+      - ./uploads:/app/uploads
       # User health data: bind-mounted to host so files are visible & persistent.
       # Host path configurable via env (default ./userdata).
       - ${USERDATA_HOST_DIR:-./userdata}:/app/userdata
     depends_on:
       postgres:
         condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/app
+    command: ["sh", "-c", "umask 077 && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/app"]
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      target: builder
     container_name: health-steward-frontend
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     environment:
       # Inside the compose network the backend is reachable by service name.
       # vite.config.ts defaults to 127.0.0.1:8000 for host-side `npm run dev`.

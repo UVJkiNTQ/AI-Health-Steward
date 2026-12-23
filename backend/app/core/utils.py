@@ -1,14 +1,18 @@
 """Shared utility functions used across the application."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+
+
+def beijing_today() -> date:
+    return datetime.now(timezone(timedelta(hours=8))).date()
 
 
 def compute_age(birth_date: date | None) -> int | None:
     """Compute age in years from birth_date (may be date or None)."""
     if not birth_date:
         return None
-    today = date.today()
+    today = beijing_today()
     return today.year - birth_date.year - (
         (today.month, today.day) < (birth_date.month, birth_date.day)
     )

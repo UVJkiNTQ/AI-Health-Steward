@@ -11,6 +11,7 @@ ALLOWED_METRIC_NAMES = {
     "heart_rate",
     "weight",
     "bmi",
+    "total_cholesterol", "triglycerides", "ldl_cholesterol", "hdl_cholesterol",
 }
 
 METRIC_NAME_HINT = ", ".join(sorted(ALLOWED_METRIC_NAMES))
@@ -44,8 +45,30 @@ def filter_metrics(metrics: list[dict]) -> list[dict]:
 
 
 def normalize_extraction(data: dict) -> dict:
-    """Move known check-up metrics to exam findings; normalize aliases and drop unknowns."""
-    metrics = data.get("metrics") or []
+    """Move known check-up metrics to exam findings; normalize aliases and retain unknowns as lab items."""
+    for key in ("metrics", "diagnoses", "medications", "lab_tests", "exam_findings"):
+        data[key] = [entry for entry in data.get(key) or [] if isinstance(entry, dict)]
+    for entry in data["medications"]:
+        for key in ("dosage", "frequency", "drug_name"):
+            if not entry.get(key):
+                entry[key] = "未识别"
+    for field, names in {"lab_tests": ("report_name", "test_name"),
+                         "diagnoses": ("disease_name",),
+                         "exam_findings": ("finding_category", "finding_desc")}.items():
+        for entry in data[field]:
+            for key in names:
+                if not entry.get(key):
+                    entry[key] = "未识别"
+    for entry in data["metrics"] + data["lab_tests"] + data["exam_findings"]:
+        for key in ("reference_lower", "reference_upper"):
+            raw = entry.get(key)
+            if isinstance(raw, str) and raw.strip().startswith(("<", ">", "≤", "≥")):
+                raw = raw.strip()
+                entry[key] = None
+                bound = "reference_upper" if raw[0] in "<≤" else "reference_lower"
+                entry[bound] = raw.lstrip("<>=≤≥ ")
+                entry["reference_text"] = raw
+    metrics = data["metrics"]
     kept: list[dict] = []
     exam_items: list[dict] = []
     for m in metrics:
@@ -54,6 +77,7 @@ def normalize_extraction(data: dict) -> dict:
         if name in ALLOWED_METRIC_NAMES:
             item = dict(m)
             item["metric_name"] = name
+            item["label"] = item.get("label") or name
             kept.append(item)
         elif name in ECG_METRIC_LABELS:
             exam_items.append({
@@ -62,7 +86,11 @@ def normalize_extraction(data: dict) -> dict:
                 "value_num": m.get("value"),
                 "unit": m.get("unit"),
                 "conclusion": None,
+                **{key: m[key] for key in ("is_abnormal", "is_critical", "measured_at") if key in m},
             })
+        else:
+            data["lab_tests"].append({**m, "test_name": m.get("label") or name or "未识别",
+                                      "report_name": data.get("report_type") or "其他指标"})
     data["metrics"] = kept
     if exam_items:
         data["exam_findings"] = list(data.get("exam_findings") or []) + exam_items

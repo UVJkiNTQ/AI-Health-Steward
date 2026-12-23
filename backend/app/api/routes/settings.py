@@ -86,7 +86,7 @@ async def get_provider_config() -> dict[str, Any]:
         "text_provider_priority": _s.TEXT_PROVIDER_PRIORITY,
         "embedding": {
             "base_url": _s.EMBEDDING_API_BASE or _s.TEXT_API_BASE,
-            "api_key": _mask(_s.EMBEDDING_API_KEY or _s.TEXT_API_KEY),
+            "api_key": _mask(_s.EMBEDDING_API_KEY or ("" if _s.EMBEDDING_API_BASE else _s.TEXT_API_KEY)),
             "model": _s.EMBEDDING_MODEL,
             "is_configured": bool(_s.EMBEDDING_MODEL),
         },
@@ -135,6 +135,8 @@ def _validate_env_value(key: str, val: str) -> str:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"配置项 {key} 包含非法换行或控制字符",
         )
+    if "$" + "{" in val:
+        raise HTTPException(422, "配置值不能包含环境变量插值")
     if key.endswith("_BASE") and val.strip():
         from urllib.parse import urlparse
 
@@ -160,6 +162,11 @@ def _update_env_file(env_path: str, updates: dict[str, str]) -> None:
     with open(env_path, "r", encoding="utf-8") as f:
         lines = f.readlines()
 
+    def encode(value):
+        return "'" + value.replace(chr(92), chr(92) * 2).replace("'", chr(92) + "'") + "'"
+
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
     updated_keys: set[str] = set()
     new_lines: list[str] = []
 
@@ -176,7 +183,7 @@ def _update_env_file(env_path: str, updates: dict[str, str]) -> None:
             key = match.group(1)
             if key in updates:
                 val = updates[key]
-                new_lines.append(f"{key}={val}\n")
+                new_lines.append(f"{key}={encode(val)}\n")
                 updated_keys.add(key)
                 continue
 
@@ -185,10 +192,45 @@ def _update_env_file(env_path: str, updates: dict[str, str]) -> None:
     # Append any keys that weren't already in the file
     for key, val in updates.items():
         if key not in updated_keys:
-            new_lines.append(f"{key}={val}\n")
+            new_lines.append(f"{key}={encode(val)}\n")
 
-    with open(env_path, "w", encoding="utf-8") as f:
-        f.writelines(new_lines)
+    from io import StringIO
+    from dotenv import dotenv_values
+    parsed = dotenv_values(stream=StringIO("".join(new_lines)))
+    if any(parsed.get(key) != val for key, val in updates.items()):
+        raise HTTPException(422, "配置值无法无损写入，请检查引号或变量引用")
+    import tempfile
+    import errno
+    path = os.path.abspath(env_path)
+    folder = os.path.dirname(path)
+    # Rootless Docker mounts the config file, while /app can be read-only.
+    tmp_dir = folder if os.access(folder, os.W_OK) else None
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=tmp_dir, delete=False) as tmp:
+        tmp.writelines(new_lines)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    try:
+        os.replace(tmp.name, path)
+    except OSError as exc:
+        if exc.errno not in (errno.EBUSY, errno.EXDEV, errno.EACCES) or not os.access(path, os.W_OK):
+            raise
+        # Docker bind-mounted files cannot be renamed over.
+        with open(path, "r+", encoding="utf-8") as target:
+            original = target.read()
+            try:
+                target.seek(0)
+                target.writelines(new_lines)
+                target.truncate()
+                target.flush()
+                os.fsync(target.fileno())
+            except OSError:
+                target.seek(0)
+                target.write(original)
+                target.truncate()
+                raise
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
 
 
 @router.put("/providers")
@@ -200,6 +242,13 @@ async def update_provider_config(payload: ProviderUpdatePayload) -> dict[str, An
         if val is not None:
             updates[env_key] = val
 
+    config = get_settings()
+    for prefix in ("TEXT", "MULTIMODAL", "EMBEDDING"):
+        base, key = prefix + "_API_BASE", prefix + "_API_KEY"
+        if base in updates and updates[base] != getattr(config, base) and key not in updates:
+            updates[key] = ""
+    if updates.get("TEXT_PROVIDER_PRIORITY", "text_api") not in {"text_api", "local_llm"}:
+        raise HTTPException(422, "无效的文字模型优先级")
     if not updates:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -276,38 +325,39 @@ async def export_all_data(db: AsyncSession = Depends(get_db)) -> StreamingRespon
 
 # ---- Data wipe ----
 
-def _purge_user_files() -> int:
-    """Delete stored report files so a wipe removes health data, not just rows.
-
-    Refuses to touch a filesystem root or the user's home directory: a
-    misconfigured USERDATA_DIR must never turn "clear health data" into a
-    destructive wipe of unrelated files.
-    """
-    import shutil
+def _purge_user_files(reports=(), summaries=()) -> int:
+    """Remove only known artifacts, never the contents of a configured root."""
     from pathlib import Path
-
-    settings_obj = get_settings()
-    unsafe = {Path("/").resolve(), Path.home().resolve()}
+    from app.api.routes.reports import EXT_MAP
+    config = get_settings()
+    root = Path(config.USERDATA_DIR).resolve()
+    uploads = Path(config.UPLOAD_DIR).resolve()
+    targets = set()
+    for report in reports:
+        if "/" in report.file_name:
+            targets.add((root, root / report.file_name))
+        targets.add((uploads, uploads / f"{report.id}{EXT_MAP.get(report.file_type, '.bin')}"))
+        for page in (uploads / "redacted" / str(report.id)).glob("page_*.jpg"):
+            targets.add((uploads, page))
+    for summary in summaries:
+        day = summary.period_start
+        parent = root / f"member_{summary.member_id}" / str(day.year)
+        if summary.period == "annual":
+            targets.add((root, parent / f"年度总结_{day.year}.md"))
+        elif summary.period == "monthly":
+            targets.add((root, parent / f"{day.month:02d}" / f"月度总结_{day:%Y-%m}.md"))
     removed = 0
-    roots = {
-        Path(settings_obj.USERDATA_DIR).expanduser(),
-        Path(settings_obj.UPLOAD_DIR).expanduser(),
-    }
-    for root in roots:
-        if not root.is_dir():
+    for base, path in targets:
+        if not path.exists():
             continue
-        if root.resolve() in unsafe:
-            logger.error("Refusing to purge unsafe directory: %s", root)
-            continue
-        for child in root.iterdir():
-            try:
-                if child.is_dir():
-                    shutil.rmtree(child)
-                else:
-                    child.unlink()
-                removed += 1
-            except OSError as exc:
-                logger.warning("Failed to remove %s during wipe: %s", child, exc)
+        if (base in {Path(base.anchor), Path.home().resolve()} or path.is_symlink()
+                or path.resolve() != path.absolute() or base not in path.resolve().parents):
+            raise HTTPException(409, "文件路径不安全，已停止清理")
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise HTTPException(500, "部分文件未能清理，请检查文件权限和备份") from exc
+        removed += 1
     return removed
 
 
@@ -326,18 +376,20 @@ async def wipe_all_data(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="需要显式确认：请携带 ?confirm=DELETE",
         )
+    reports = (await db.execute(select(ReportRecord))).scalars().all()
+    summaries = (await db.execute(select(HealthSummary))).scalars().all()
     deleted: dict[str, int] = {}
     # Reverse dependency order so foreign keys stay satisfied.
     for table in reversed(_health_tables()):
         result = await db.execute(delete(table))
         deleted[table.name] = result.rowcount or 0
     await db.commit()
-    files_removed = _purge_user_files()
+    files_removed = _purge_user_files(reports, summaries)
     return {
         "deleted": True,
         "tables": deleted,
         "files_removed": files_removed,
-        "message": "所有健康数据已清除",
+        "message": "数据库和已登记文件已清除，请检查历史目录及备份",
     }
 
 
@@ -358,41 +410,26 @@ class UserDataPathUpdate(BaseModel):
 
 @router.put("/userdata")
 async def update_userdata_path(payload: UserDataPathUpdate) -> dict[str, Any]:
-    """Move userdata directory to a new location and update .env."""
+    """Copy into an unused directory, retaining the original."""
     import shutil
     from pathlib import Path
 
-    old_path = Path(get_settings().USERDATA_DIR)
-    new_path = Path(payload.new_path).expanduser().resolve()
-
-    if new_path == old_path:
+    config = get_settings()
+    old = Path(config.USERDATA_DIR).resolve()
+    new = Path(payload.new_path).expanduser().resolve()
+    if new == old:
         return {"updated": False, "message": "新路径与当前路径相同"}
-
-    new_path.mkdir(parents=True, exist_ok=True)
-
-    # Move contents
-    if old_path.exists() and old_path != new_path:
-        for item in old_path.iterdir():
-            dest = new_path / item.name
-            if dest.exists():
-                shutil.rmtree(str(dest)) if dest.is_dir() else dest.unlink()
-            shutil.move(str(item), str(dest))
-
-    # Update .env
-    env_path = get_settings().env_file_path
-    _update_env_file(env_path, {"USERDATA_DIR": str(new_path)})
-    os.environ["USERDATA_DIR"] = str(new_path)
-
-    # Clear cache so settings reload
-    from app.core.config import get_settings as _gs
-    _gs.cache_clear()
-
-    return {
-        "updated": True,
-        "old_path": str(old_path),
-        "new_path": str(new_path),
-        "message": (
-            "文件已迁移。如果使用 Docker，请同时更新 .env 中的 "
-            "USERDATA_HOST_DIR 并重启容器使 bind mount 生效。"
-        ),
-    }
+    if Path("/.dockerenv").exists() or os.environ.get("USERDATA_DIR"):
+        raise HTTPException(409, "目录由部署环境管理，请停服备份后修改挂载路径")
+    if new.exists() or old in new.parents or new in old.parents or not old.is_dir():
+        raise HTTPException(409, "请指定不存在且与当前目录互不包含的新目录")
+    if any(path.is_symlink() for path in old.rglob("*")):
+        raise HTTPException(409, "目录包含符号链接，请手动备份迁移")
+    try:
+        shutil.copytree(old, new)
+        _update_env_file(config.env_file_path, {"USERDATA_DIR": str(new)})
+    except OSError as exc:
+        raise HTTPException(500, "复制或切换目录失败，原件保留，请检查目标目录") from exc
+    get_settings.cache_clear()
+    return {"updated": True, "old_path": str(old), "new_path": str(new),
+            "message": "已复制，原件保留。请重启并核对报告后再处理旧目录。"}

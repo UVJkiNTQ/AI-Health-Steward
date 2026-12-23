@@ -35,9 +35,11 @@ git clone https://github.com/wangzhengpengjay/AI-Health-Steward.git
 git clone git@github.com:wangzhengpengjay/AI-Health-Steward.git
 
 cd AI-Health-Steward
-cp .env.example .env          # Fill in your API key
+cp .env.example .env          # Set POSTGRES_PASSWORD and AUTH_TOKEN before copying
 cp .env backend/.env
-mkdir -p userdata
+mkdir -p userdata uploads
+# Linux
+export STEWARD_UID=$(id -u) STEWARD_GID=$(id -g)
 docker compose -f docker-compose.prod.yml up -d
 
 # Open http://localhost:5173 to get started

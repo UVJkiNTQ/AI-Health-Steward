@@ -1,5 +1,8 @@
 # 🏥 AI Health Steward | 本地 AI 健康管家
 
+> 升级前请在 backend/.env 配置 AUTH_TOKEN（可运行 python -c "import secrets; print(secrets.token_urlsafe(32))" 生成），重启后端。留空时无法以管理员身份访问。打开 5173 端口的网页输入令牌，其他设备可使用设置页生成的一次性配对码。退出或关闭标签页后需重新登录。远程访问使用 HTTPS 反向代理到 5173，设置 CORS_ORIGINS 为受信任的完整网页来源，勿公开数据库或后端端口。
+
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 [![Docker](https://img.shields.io/badge/deploy-Docker%20Compose-2496ed.svg?style=for-the-badge)](DEPLOYMENT.md)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB.svg?style=for-the-badge)](backend)
@@ -20,7 +23,7 @@
 | 指标趋势追踪 | 手动记录 + 有限图表 | 血压/血糖/血脂/心率/体重趋势 + 危急值预警 |
 | 体检推荐 | 通用套餐 | 基于画像的 1+X+Y 个性化方案 |
 | 风险自测 | 下载各种 App | 9 大量表一站搞定（PHQ-9/GAD-7/糖尿病/心血管...） |
-| 手机访问 | 必须用厂商云 | 自建服务器 + 配对码绑定，数据不经第三方 |
+| 手机访问 | 必须用厂商云 | 自建服务器 + 配对码绑定，隧道服务商可能处理流量 |
 | 数据归属 | 数据在厂商手里 | 数据在你自己的硬盘上 |
 
 ---
@@ -35,9 +38,11 @@ git clone https://github.com/wangzhengpengjay/AI-Health-Steward.git
 git clone git@github.com:wangzhengpengjay/AI-Health-Steward.git
 
 cd AI-Health-Steward
-cp .env.example .env          # 填入你的 API Key
+cp .env.example .env          # 先编辑 .env，设置 POSTGRES_PASSWORD 和 AUTH_TOKEN
 cp .env backend/.env
-mkdir -p userdata
+mkdir -p userdata uploads
+# Linux
+export STEWARD_UID=$(id -u) STEWARD_GID=$(id -g)
 docker compose -f docker-compose.prod.yml up -d
 
 # 打开 http://localhost:5173 开始使用
@@ -60,7 +65,7 @@ docker compose -f docker-compose.prod.yml up -d
 - 🔒 **数据从不上云** — 健康记录存在你自己的硬件上，不是某个 SaaS 的数据库
 - 🏠 **一个实例服务整个家庭** — 多成员数据隔离，一人一套画像
 - 🤖 **AI 由你选择** — 接 GPT-4o / DeepSeek / Ollama，云端或本地都行
-- 📱 **手机也能用** — Capacitor 打包 iOS/Android，配对码绑定，公网安全访问
+- 📱 **手机也能用** — 手机浏览器，配对码绑定，公网安全访问
 - 💰 **零成本** — MIT 开源，不需要订阅，不需要付费解锁功能
 
 ---
@@ -107,8 +112,8 @@ AI-Health-Steward/
 | 数据 | 去哪里 | 你能控制吗 |
 |---|---|---|
 | 健康记录、报告、画像 | **你的服务器** | ✅ 随时导出/删除 |
-| 对话内容、报告图片 | **你选择的模型 API** | ✅ 用 Ollama 可完全离线 |
-| 配对 Token | **手机 Keychain/Keystore** | ✅ 可随时吊销设备 |
+| 对话内容、报告图片 | **你选择的模型 API** | ✅ 设置 OFFLINE_MODE=true 并使用本机 Ollama，离线时禁用报告识别和向量检索 |
+| 配对 Token | **浏览器 sessionStorage** | ✅ 可随时吊销设备 |
 | 健康数据 | **不上传任何第三方** | ✅ 数据在你的硬盘上 |
 
 ---
@@ -129,7 +134,7 @@ AI-Health-Steward/
 - **健康小结** — 周/月/年周期自动生成指标趋势与建议汇总
 - **报告语义检索 (RAG)** — 入档报告自动向量化，AI 咨询可语义检索历史报告
 - **飞书集成** — 多 Bot 多成员，WebSocket 长连接，随手丢报告
-- **手机端** — Capacitor WebView，配对码绑定，公网安全访问
+- **手机端** — 手机浏览器，配对码绑定，公网安全访问
 - **长期会话记忆** — 每次咨询后增量压缩为成员长期记忆
 - **年龄分档参考范围** — 血压/血糖等按成人/儿童自动匹配正常范围
 - **就诊准备** — 主诉驱动科室推荐，AI 生成就诊清单，PDF 导出

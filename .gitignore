@@ -57,7 +57,8 @@ backend/alembic/versions/*.pyc
 .obsidian/
 openspec/
 OVERVIEW.md
-docs/
+docs/*
+!docs/audit-fixes.md
 userdata/
 
 # Uploaded health reports (user data) — runtime storage, never commit

@@ -4,7 +4,8 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,6 +14,7 @@ def _find_env_file() -> str:
     """Locate .env: prefer /app/.env (Docker), fall back to ../.env (local dev)."""
     candidates = [
         "/app/.env",            # Docker container
+        str(Path(__file__).resolve().parents[2] / ".env"),
         "../.env",              # local dev (backend/ is cwd)
         str(Path(__file__).resolve().parents[3] / ".env"),  # project root from config.py
     ]
@@ -35,8 +37,11 @@ class Settings(BaseSettings):
     APP_DEBUG: bool = False
     CORS_ORIGINS: str = "http://localhost:5173"
 
-    # Auth (P0-3): 留空 = 本地开放模式；非空 = 要求 Authorization: Bearer <token>
+    # Auth (P0-3): 留空禁止管理员访问；要求 Authorization: Bearer <token>
     AUTH_TOKEN: str = ""
+    AUTO_AI_ENABLED: bool = False
+    OFFLINE_MODE: bool = False
+    FEISHU_ALLOWED_OPEN_IDS: str = ""
     # Rate limit (P0-3): /chat 与 /chat/stream 每成员每分钟最大请求数
     CHAT_RATE_LIMIT_PER_MIN: int = 20
 
@@ -62,7 +67,7 @@ class Settings(BaseSettings):
     LOCAL_LLM_MODEL: str = "llama3"
 
     # Text provider routing: text_api | local_llm
-    TEXT_PROVIDER_PRIORITY: str = "text_api"
+    TEXT_PROVIDER_PRIORITY: Literal["text_api", "local_llm"] = "text_api"
 
     # Embedding model (for RAG knowledge base)
     EMBEDDING_API_BASE: str = ""  # defaults to TEXT_API_BASE if empty
@@ -85,8 +90,8 @@ class Settings(BaseSettings):
 
     @property
     def DATABASE_URL(self) -> str:
-        user = quote_plus(self.POSTGRES_USER)
-        pw = quote_plus(self.POSTGRES_PASSWORD)
+        user = quote(self.POSTGRES_USER, safe="")
+        pw = quote(self.POSTGRES_PASSWORD, safe="")
         return (
             f"postgresql+asyncpg://{user}:{pw}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
@@ -95,8 +100,8 @@ class Settings(BaseSettings):
     @property
     def SYNC_DATABASE_URL(self) -> str:
         """Sync URL used by Alembic migrations."""
-        user = quote_plus(self.POSTGRES_USER)
-        pw = quote_plus(self.POSTGRES_PASSWORD)
+        user = quote(self.POSTGRES_USER, safe="")
+        pw = quote(self.POSTGRES_PASSWORD, safe="")
         return (
             f"postgresql://{user}:{pw}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"

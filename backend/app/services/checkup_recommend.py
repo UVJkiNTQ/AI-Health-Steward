@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -33,6 +33,52 @@ BUDGET_LABELS = {
     "basic": "基础健康筛查型(300-800元)",
     "core": "核心风险排查型(800-2,500元)",
     "premium": "深度防癌与慢病管理型(2,500-8,000元+)",
+}
+
+
+_ITEM_NAMES = {
+    "general_exam": "一般检查",
+    "internal_medicine": "内科",
+    "surgery": "外科",
+    "eye": "眼科",
+    "ent": "耳鼻喉科",
+    "dental": "口腔科",
+    "cbc": "血常规",
+    "urinalysis": "尿常规",
+    "stool": "便常规",
+    "liver_func": "肝功能",
+    "renal_func": "肾功能",
+    "lipid": "血脂",
+    "glucose": "血糖",
+    "ecg": "心电图",
+    "abdomen_us": "腹部超声",
+    "thyroid_func": "甲状腺功能",
+    "ldct": "胸部低剂量CT",
+    "cardiac_us": "心脏超声",
+    "colonoscopy": "肠镜",
+    "bone_density": "骨密度",
+    "carotid_us": "颈动脉超声",
+    "homocysteine": "同型半胱氨酸",
+    "tumor_markers": "肿瘤标志物",
+    "fundus": "眼底检查",
+    "holter_ecg": "动态心电图",
+    "brain_mri": "头颅磁共振",
+    "psa": "前列腺特异抗原",
+    "prostate_us": "前列腺超声",
+    "breast_us": "乳腺超声",
+    "gynecology": "妇科检查",
+    "tct": "宫颈细胞学检查",
+    "hpv": "HPV检测",
+    "mammography": "乳腺钼靶",
+    "lung_func": "肺功能",
+    "abpm": "动态血压",
+    "urine_microalbumin": "尿微量白蛋白",
+    "hba1c": "糖化血红蛋白",
+    "leg_vessel_us": "下肢血管超声",
+    "coronary_ct": "冠脉CT",
+    "thyroid_us": "甲状腺超声",
+    "bone_marker": "骨代谢标志物",
+    "vitamin_d": "维生素D"
 }
 
 
@@ -99,24 +145,26 @@ async def build_health_profile(db: AsyncSession, member_id: int) -> dict[str, An
     all_metrics = metric_result.scalars().all()
     latest_standard: dict[str, Any] = {}
     recent_exams: list[dict] = []
-    six_months_ago = datetime.now() - timedelta(days=180)
+    six_months_ago = datetime.now(timezone.utc) - timedelta(days=180)
 
     for r in all_metrics:
         if r.metric_name.startswith("lab:") or r.metric_name.startswith("exam:"):
             if r.measured_at.replace(tzinfo=None) >= six_months_ago:
                 recent_exams.append({
                     "name": r.metric_name,
-                    "value": r.value,
+                    "value": r.text_value or r.value,
                     "unit": r.unit,
                     "is_abnormal": r.is_abnormal,
+                    "is_critical": r.is_critical,
                     "measured_at": r.measured_at.isoformat(),
                 })
         else:
             if r.metric_name not in latest_standard:
                 latest_standard[r.metric_name] = {
-                    "value": r.value,
+                    "value": r.text_value or r.value,
                     "unit": r.unit,
                     "is_abnormal": r.is_abnormal,
+                    "is_critical": r.is_critical,
                     "measured_at": r.measured_at.isoformat(),
                 }
 
@@ -161,7 +209,7 @@ async def build_health_profile(db: AsyncSession, member_id: int) -> dict[str, An
                 for d in diagnoses
             ],
             "known_abnormalities": [
-                {"name": m.metric_name, "value": m.value, "unit": m.unit}
+                {"name": m.metric_name, "value": m.text_value or m.value, "unit": m.unit}
                 for m in abnormal_metrics
             ],
             "current_symptoms": [],
@@ -226,7 +274,7 @@ def compute_completeness(profile: dict[str, Any]) -> dict[str, Any]:
 
     # Lifestyle: smoking, drinking, exercise (5% each)
     lifestyle = profile.get("生活方式", {})
-    checks.append(("吸烟", "smoking" in lifestyle or "drinking" in lifestyle))
+    checks.append(("吸烟", "smoking" in lifestyle))
     checks.append(("饮酒", "drinking" in lifestyle))
     checks.append(("运动", "exercise" in lifestyle))
 
@@ -269,6 +317,17 @@ async def generate_recommendation(
     from app.services.checkup_rules import generate_candidates
     rule_result = generate_candidates(profile)
 
+    if rule_result.get("notice"):
+        return {"content": rule_result["notice"], "completeness": completeness, "inapplicable": True}
+    fallback = "## 规则筛查清单（请医生复核）\n" + "\n".join(
+        f"- {_ITEM_NAMES.get(item, item)} · {info['reason']} · {info['freq']}" for item, info in rule_result["candidates"].items()
+    )
+    flags = profile.get("特殊状态", {})
+    if (rule_result["excluded"] or any(v == "yes" for v in flags.values())
+            or flags.get("has_sexual_history") == "no"
+            or (flags.get("eGFR") is not None and flags["eGFR"] < 30)):
+        return {"content": fallback + "\n已排除需要个体评估的项目。", "completeness": completeness}
+
     system_prompt = PROMPT_PATH.read_text(encoding="utf-8")
     budget_label = BUDGET_LABELS.get(budget_tier, BUDGET_LABELS["core"])
 
@@ -281,7 +340,7 @@ async def generate_recommendation(
         f"【规则引擎已生成的候选项目】\n{json.dumps(rule_result, ensure_ascii=False, indent=2)}\n\n"
         f"请基于以上候选项目生成最终方案。候选项目已包含分层(必查/建议查)、推荐理由、标签和频率。\n"
         f"你的任务：1) 解释每个项目的医学意义；2) 按预算档位做手段适配（低档用经济手段查同样的病，不减病种）；\n"
-        f"3) 可补充候选集遗漏的项目（需说明理由）；4) 剔除C/D级项目并在末尾说明原因。"
+        f"3) 不得增加候选集之外的检查；4) 剔除C/D级项目并在末尾说明原因。"
     )
 
     messages = [
@@ -289,11 +348,10 @@ async def generate_recommendation(
         Message(role="user", content=user_message),
     ]
 
-    router = get_model_router()
-    provider = router.get_text_provider()
-    response = await provider.chat(messages, tools=None)
-
-    return {
-        "content": response.content or "",
-        "completeness": completeness,
-    }
+    try:
+        provider = get_model_router().get_text_provider()
+        response = await provider.chat(messages, tools=None)
+        content = response.content.strip() if response.finish_reason == "stop" else ""
+    except Exception:
+        content = ""
+    return {"content": content or fallback, "completeness": completeness}

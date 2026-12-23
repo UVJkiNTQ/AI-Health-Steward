@@ -89,7 +89,7 @@ class AssessmentScale:
                 value = float(raw)
             except (TypeError, ValueError):
                 continue
-            if value >= float(rule.get("min_value", 1)):
+            if float(rule.get("min_value", 1)) <= value <= float(rule.get("max_value", "inf")):
                 hits.append(rule)
         return hits
 
@@ -163,7 +163,7 @@ PHQ9_QUESTIONS = [
     {"id": "phq8", "text": "动作或说话变得缓慢，或烦躁坐立不安", "options": [
         {"value": 0, "label": "完全不会"}, {"value": 1, "label": "有几天"},
         {"value": 2, "label": "一半以上时间"}, {"value": 3, "label": "几乎每天"}]},
-    {"id": "phq9", "text": "有过伤害自己的念头", "options": [
+    {"id": "phq9", "text": "觉得不如死掉，或有过伤害自己的念头", "options": [
         {"value": 0, "label": "完全没有"}, {"value": 1, "label": "有几天"},
         {"value": 2, "label": "一半以上时间"}, {"value": 3, "label": "几乎每天"}]},
 ]
@@ -264,6 +264,7 @@ _reg(AssessmentScale(
         {"id": "thirst", "text": "近期是否经常感到口渴、尿频或不明原因体重下降？", "options": [
             {"value": 0, "label": "没有"}, {"value": 1, "label": "偶尔"}, {"value": 2, "label": "经常"}]},
     ],
+    red_flag_rules=[{'question_id': 'thirst', 'min_value': 2, 'level': 'high', 'label': '单项需进一步评估', 'advice': '请核实测量结果并咨询医生，不能仅凭总分判断风险。'}],
     scoring="sum",
     thresholds=[
         {"min": 0, "max": 3, "level": "low", "label": "低风险", "advice": "糖尿病风险较低，建议保持健康饮食和规律运动。"},
@@ -298,6 +299,7 @@ _reg(AssessmentScale(
         {"id": "family", "text": "直系亲属是否有人早年（男<55/女<65岁）发生心血管病？", "options": [
             {"value": 0, "label": "没有"}, {"value": 1, "label": "有"}]},
     ],
+    red_flag_rules=[{'question_id': 'systolic', 'min_value': 3, 'level': 'high', 'label': '单项需进一步评估', 'advice': '请核实测量结果并咨询医生，不能仅凭总分判断风险。'}],
     scoring="sum",
     thresholds=[
         {"min": 0, "max": 4, "level": "low", "label": "低风险", "advice": "心血管风险较低，建议保持健康生活方式。"},
@@ -375,6 +377,7 @@ _reg(AssessmentScale(
             {"value": 0, "label": "正常（<120/80）"}, {"value": 1, "label": "正常高值（120-139/80-89）"},
             {"value": 2, "label": "偏高（≥140/90）"}, {"value": 3, "label": "不确定/未测"}]},
     ],
+    red_flag_rules=[{'question_id': 'bp', 'min_value': 2, 'max_value': 2, 'level': 'high', 'label': '单项需进一步评估', 'advice': '请核实测量结果并咨询医生，不能仅凭总分判断风险。'}],
     scoring="sum",
     thresholds=[
         {"min": 0, "max": 4, "level": "low", "label": "低风险", "advice": "高血压风险较低，建议保持低盐饮食和规律运动，每年至少测一次血压。"},
@@ -472,6 +475,7 @@ _reg(AssessmentScale(
         {"id": "history", "text": "既往是否有过脑卒中或短暂性脑缺血发作（TIA）？", "options": [
             {"value": 0, "label": "没有"}, {"value": 3, "label": "有"}]},
     ],
+    red_flag_rules=[{'question_id': 'afib', 'min_value': 3, 'level': 'high', 'label': '单项需进一步评估', 'advice': '请核实测量结果并咨询医生，不能仅凭总分判断风险。'}, {'question_id': 'history', 'min_value': 3, 'level': 'high', 'label': '单项需进一步评估', 'advice': '请核实测量结果并咨询医生，不能仅凭总分判断风险。'}],
     scoring="sum",
     thresholds=[
         {"min": 0, "max": 3, "level": "low", "label": "低风险", "advice": "脑卒中风险较低，建议保持健康生活方式，定期监测血压和血脂。"},

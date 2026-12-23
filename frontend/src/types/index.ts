@@ -15,6 +15,7 @@ export type Relationship =
 
 // Field family A: basic info
 export interface FamilyMember {
+  egfr?: number | null
   id: number
   name: string
   gender: Gender
@@ -24,7 +25,6 @@ export interface FamilyMember {
   bmi?: number
   blood_type?: BloodType
   relationship?: Relationship
-  phone?: string
   avatar_url?: string
   region?: string
   occupation?: string
@@ -67,7 +67,7 @@ export interface MetricRecord {
   id: number
   member_id: number
   metric_name: string
-  value: number
+  value: number | null
   text_value?: string | null
   unit: string
   reference_lower?: number

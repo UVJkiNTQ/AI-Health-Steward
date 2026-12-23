@@ -16,10 +16,10 @@ router = APIRouter()
 
 
 class TaskCreate(BaseModel):
-    task_type: str = Field(default="custom")
-    title: str
+    task_type: str = Field(default="custom", min_length=1, max_length=24)
+    title: str = Field(min_length=1, max_length=128)
     description: Optional[str] = None
-    priority: str = Field(default="normal")
+    priority: Literal["critical", "high", "normal", "low"] = "normal"
     due_date: Optional[date] = None
 
 
@@ -140,6 +140,8 @@ async def update_task(
     # null; previously `is not None` silently ignored those requests.
     for field in ("title", "description", "priority", "due_date"):
         if field in data:
+            if field in {"priority", "title"} and not data[field]:
+                raise HTTPException(422, "标题和优先级不能为空")
             setattr(task, field, data[field])
     await db.commit()
     await db.refresh(task)

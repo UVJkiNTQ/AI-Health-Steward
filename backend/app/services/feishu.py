@@ -14,7 +14,7 @@ import asyncio
 import base64
 import json
 import logging
-import threading
+import multiprocessing
 from typing import Any
 
 import lark_oapi as lark
@@ -26,7 +26,7 @@ from lark_oapi.api.im.v1 import (
     GetMessageRequest,
     P2ImMessageReceiveV1,
 )
-import httpx as _httpx
+
 from sqlalchemy import select
 
 from app.core.config import get_settings
@@ -64,16 +64,19 @@ class ChannelConnection:
         self._ws_client: lark.ws.Client | None = None
         self._connected = False
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._thread: threading.Thread | None = None
+        self._worker: multiprocessing.Process | None = None
 
     @property
     def connected(self) -> bool:
-        return self._connected
+        return self._worker.is_alive() if self._worker else self._connected
 
     def start(self) -> None:
-        """Start connection in a dedicated thread with its own event loop."""
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+        # The SDK owns a module-global loop. Isolate channels in spawned workers.
+        if get_settings().OFFLINE_MODE or not get_settings().FEISHU_ALLOWED_OPEN_IDS.strip():
+            return
+        worker = multiprocessing.get_context("spawn").Process(target=self._run, daemon=True)
+        worker.start()
+        self._worker = worker
 
     def _run(self) -> None:
         """Run in dedicated thread: create own loop, build client, start ws."""
@@ -101,15 +104,25 @@ class ChannelConnection:
             auto_reconnect=True,
         )
         self._connected = True
-        logger.info("Feishu channel '%s' (id=%s) connecting...", self.channel.name, self.channel.id)
+        logger.info("Feishu channel id=%s connecting...", self.channel.id)
         try:
             self._ws_client.start()
         except Exception as e:
-            logger.error("Feishu ws start error (channel=%s): %s", self.channel.id, e)
+            logger.error("Feishu ws start error (channel=%s): %s", self.channel.id, type(e).__name__)
         finally:
             self._connected = False
 
     def stop(self) -> None:
+        worker = self._worker
+        if worker:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(3)
+            if worker.is_alive():
+                worker.kill()
+                worker.join()
+            worker.close()
+            self._worker = None
         self._connected = False
 
     def _on_message(self, event: P2ImMessageReceiveV1) -> None:
@@ -119,7 +132,7 @@ class ChannelConnection:
             else:
                 logger.warning("Feishu loop not running")
         except Exception:
-            logger.exception("Feishu _on_message error (channel=%s)", self.channel.id)
+            logger.error("Feishu _on_message error (channel=%s)", self.channel.id)
 
     # ------------------------------------------------------------------
     # Message handling (async, runs on connection's own loop)
@@ -128,6 +141,10 @@ class ChannelConnection:
     async def _handle_message(self, event: P2ImMessageReceiveV1) -> None:
         try:
             msg = event.event.message
+            sender = event.event.sender.sender_id.open_id
+            allowed = {key.strip() for key in get_settings().FEISHU_ALLOWED_OPEN_IDS.split(",") if key.strip()}
+            if msg.chat_type != "p2p" or not sender or sender not in allowed:
+                return
             msg_id = msg.message_id
 
             if msg_id in _processed_msg_ids:
@@ -140,23 +157,25 @@ class ChannelConnection:
             chat_id = msg.chat_id
 
             async with _get_feishu_session_factory()() as db:
-                member_id = self.channel.member_id
-                if not member_id:
-                    member = await self._get_default_member(db)
-                    if not member:
-                        await self._send_text(chat_id, "尚未添加家庭成员，请先在 WebUI 中添加成员。")
-                        return
-                    member_id = member.id
+                current = await db.get(FeishuChannel, self.channel.id)
+                if not current or not current.is_active or current.app_id != self.channel.app_id:
+                    return
+                member_id = current.member_id
+                if not member_id or member_id != self.channel.member_id:
+                    return
+                member = await db.get(FamilyMember, member_id)
+                if not member or member.is_deleted:
+                    return
 
                 if msg_type == "text":
                     await self._handle_text(db, member_id, chat_id, msg.content)
                 elif msg_type == "image":
-                    await self._handle_image(db, member_id, chat_id, msg.content, msg.message_id)
+                    await self._send_text(chat_id, "请在网页中打码并上传报告。")
                 else:
                     await self._send_text(chat_id, f"暂不支持 {msg_type} 类型消息，目前支持文字和图片。")
 
         except Exception:
-            logger.exception("Feishu message handling failed (channel=%s)", self.channel.id)
+            logger.error("Feishu message handling failed (channel=%s)", self.channel.id)
 
     async def _get_default_member(self, db) -> FamilyMember | None:
         result = await db.execute(
@@ -181,53 +200,10 @@ class ChannelConnection:
             reply, _, _ = await service.chat(member_id=member_id, user_message=user_text, source="feishu")
             await db.commit()
         except Exception as e:
-            logger.error("Feishu chat error (channel=%s): %s", self.channel.id, e)
+            logger.error("Feishu chat error (channel=%s): %s", self.channel.id, type(e).__name__)
             await db.rollback()
             reply = "咨询处理失败，请稍后重试。"
         await self._send_text(chat_id, reply)
-
-    async def _handle_image(self, db, member_id: int, chat_id: str, content_json: str, message_id: str = "") -> None:
-        content = json.loads(content_json) if isinstance(content_json, str) else content_json
-        logger.info("Feishu image message content: %s", json.dumps(content, ensure_ascii=False))
-        image_key = content.get("image_key", "")
-        if not image_key:
-            await self._send_text(chat_id, "未能获取图片标识，请重新发送。")
-            return
-
-        await self._send_text(chat_id, "正在解析报告，请稍候...")
-
-        image_bytes = await self._download_image(image_key, message_id)
-        if not image_bytes:
-            await self._send_text(chat_id, "图片下载失败，请重试。")
-            return
-
-        b64 = base64.b64encode(image_bytes).decode("utf-8")
-        data_url = f"data:image/jpeg;base64,{b64}"
-
-        from app.providers.router import ModelRouter
-        router = ModelRouter()
-        service = ConsultationService(router=router, tool_registry=ToolRegistry(), db=db)
-        try:
-            reply, _, _ = await service.chat(
-                member_id=member_id,
-                user_message="请解析这份健康报告",
-                image_data_url=data_url,
-                source="feishu",
-            )
-        except Exception as e:
-            logger.error("Feishu image chat error (channel=%s): %s", self.channel.id, e)
-            reply = "报告解析失败，请稍后重试。"
-
-        confirmation = (
-            "报告已解析完成！\n\n"
-            f"{reply}\n\n"
-            "请前往 WebUI 查看完整画像和确认入档。"
-        )
-        await self._send_text(chat_id, confirmation)
-
-    # ------------------------------------------------------------------
-    # Feishu API helpers (sync SDK calls, run on connection's loop via run_in_executor)
-    # ------------------------------------------------------------------
 
     async def _send_text(self, chat_id: str, text: str) -> None:
         """Send message as Feishu interactive card with Markdown rendering."""
@@ -277,7 +253,7 @@ class ChannelConnection:
             .build()
         resp = self._client.im.v1.message.create(req)
         if not resp.success():
-            logger.error("Feishu send failed: code=%s msg=%s", resp.code, resp.msg)
+            logger.error("Feishu send failed: code=%s", resp.code)
             # Fallback to plain text if card fails
             self._send_plain_text_sync(chat_id, text)
 
@@ -293,44 +269,7 @@ class ChannelConnection:
             .build()
         resp = self._client.im.v1.message.create(req)
         if not resp.success():
-            logger.error("Feishu plain text send failed: code=%s msg=%s", resp.code, resp.msg)
-
-    async def _download_image(self, image_key: str, message_id: str = "") -> bytes | None:
-        if not self._client or not message_id:
-            logger.error("Feishu image download: missing client or message_id")
-            return None
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, self._download_image_sync, image_key, message_id)
-
-    def _download_image_sync(self, image_key: str, message_id: str = "") -> bytes | None:
-        """Download image via GET /im/v1/messages/:message_id/resources/:file_key?type=image"""
-        import requests as _req
-        # Get tenant_access_token
-        try:
-            token_r = _req.post(
-                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
-                json={"app_id": self.channel.app_id, "app_secret": self.channel.app_secret},
-                timeout=10,
-            )
-            token = token_r.json().get("tenant_access_token")
-            if not token:
-                logger.error("Feishu token fetch failed: %s", token_r.text)
-                return None
-        except Exception as e:
-            logger.error("Feishu token fetch error: %s", e)
-            return None
-
-        # Download via message resource endpoint
-        url = f"https://open.feishu.cn/open-apis/im/v1/messages/{message_id}/resources/{image_key}"
-        try:
-            resp = _req.get(url, headers={"Authorization": f"Bearer {token}"}, params={"type": "image"}, timeout=30)
-            if resp.status_code == 200:
-                logger.info("Feishu image downloaded: %d bytes", len(resp.content))
-                return resp.content
-            logger.error("Feishu image download failed: status=%s body=%s", resp.status_code, resp.text[:300])
-        except Exception as e:
-            logger.error("Feishu image download error: %s", e)
-        return None
+            logger.error("Feishu plain text send failed: code=%s", resp.code)
 
 
 class FeishuBot:
@@ -388,7 +327,10 @@ class FeishuBot:
                 logger.info("Feishu channel %s stopped", cid)
 
         for ch in active_channels:
-            # Always rebuild — channel config (member_id, app_id, etc) may have changed
+            old = self._connections.get(ch.id)
+            if old and old.connected and all(getattr(old.channel, key) == getattr(ch, key)
+                                             for key in ("app_id", "app_secret", "member_id", "name")):
+                continue
             self._start_channel(ch)
 
     def get_status(self) -> list[dict]:

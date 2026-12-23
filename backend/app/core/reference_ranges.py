@@ -26,10 +26,11 @@ ADULT_RANGES: dict[str, Range] = {
     "systolic_blood_pressure": Range(90, 140),   # mmHg
     "diastolic_blood_pressure": Range(60, 90),   # mmHg
     "fasting_glucose": Range(3.9, 6.1),          # mmol/L
-    "postmeal_glucose": Range(0, 7.8),           # mmol/L (餐后2h <7.8)
+    "postmeal_glucose": Range(3.9, 7.8),           # mmol/L (餐后2h <7.8)
     "postmeal_1h_glucose": Range(3.9, 8.9),      # mmol/L (餐后1h <8.9)
     "random_glucose": Range(3.9, 11.1),          # mmol/L (随机血糖 <11.1)
     "bedtime_glucose": Range(3.9, 8.0),          # mmol/L (睡前 3.9~8.0)
+    "bmi": Range(18.5, 24.0),
     "heart_rate": Range(60, 100),                # bpm
     "total_cholesterol": Range(0, 5.2),          # mmol/L
     "triglycerides": Range(0, 1.7),              # mmol/L
@@ -45,7 +46,7 @@ CRITICAL_THRESHOLDS: dict[str, tuple[float | None, float | None]] = {
     "systolic_blood_pressure": (None, 180),   # >=180 高血压急症
     "diastolic_blood_pressure": (None, 110),  # >=110 重度
     "fasting_glucose": (2.8, 16.7),           # <2.8 低血糖危象; >=16.7 高血糖危象
-    "postmeal_glucose": (None, 16.7),
+    "postmeal_glucose": (2.8, 16.7),
     "postmeal_1h_glucose": (2.8, 16.7),
     "random_glucose": (2.8, 16.7),
     "bedtime_glucose": (2.8, 16.7),
@@ -54,7 +55,8 @@ CRITICAL_THRESHOLDS: dict[str, tuple[float | None, float | None]] = {
 
 
 def is_critical_value(
-    metric_name: str, value: float, age: int | None
+    metric_name: str, value: float, age: int | None,
+    lower: float | None = None, upper: float | None = None,
 ) -> bool:
     """Return True if a metric value is clinically critical (needs urgent care).
 
@@ -65,20 +67,20 @@ def is_critical_value(
     thr = CRITICAL_THRESHOLDS.get(metric_name)
     if thr:
         c_lo, c_hi = thr
-        if c_lo is not None and value < c_lo:
+        if c_lo is not None and value <= c_lo:
             return True
-        if c_hi is not None and value > c_hi:
+        if c_hi is not None and value >= c_hi:
             return True
         return False
 
     # 无明确危急值定义时，退回相对启发式（单侧缺失也能判定）
-    lo, hi = resolve_reference_range(metric_name, age)
+    lo, hi = resolve_reference_range(metric_name, age, lower, upper)
     is_abn = is_abnormal_value(value, lo, hi)
     if not is_abn:
         return False
-    if lo is not None and value < lo * 0.5:
+    if lo is not None and lo > 0 and value < lo * 0.5:
         return True
-    if hi is not None and value > hi * 1.5:
+    if hi is not None and hi > 0 and value > hi * 1.5:
         return True
     return False
 
@@ -104,7 +106,7 @@ CHILD_RANGES: dict[str, Range] = {
     "diastolic_blood_pressure": Range(50, 80),
     # 儿童空腹血糖与成人基本一致，但无需过高下限判断
     "fasting_glucose": Range(3.3, 6.1),
-    "postmeal_glucose": Range(0, 7.8),
+    "postmeal_glucose": Range(3.3, 7.8),
     "postmeal_1h_glucose": Range(3.3, 8.9),
     "random_glucose": Range(3.3, 11.1),
     "bedtime_glucose": Range(3.3, 8.0),
@@ -163,7 +165,8 @@ def evaluate_metric(
         metric_name, age, explicit_lower, explicit_upper
     )
     abnormal = is_abnormal_value(value, lower, upper)
-    critical = abnormal and is_critical_value(metric_name, value, age)
+    critical = is_critical_value(metric_name, value, age, lower, upper)
+    abnormal = abnormal or critical
     return lower, upper, abnormal, critical
 
 
@@ -212,3 +215,18 @@ def known_metric_names() -> set[str]:
     return set(ADULT_RANGES) | set(CHILD_RANGES) | set(PLAUSIBLE_BOUNDS)
 
 
+
+
+def normalize_unit(name: str, unit: str | None) -> str | None:
+    expected = {"systolic_blood_pressure": "mmHg", "diastolic_blood_pressure": "mmHg",
+                "heart_rate": "bpm", "weight": "kg", "bmi": "kg/m²"}.get(name)
+    if not expected:
+        if name not in ADULT_RANGES:
+            return unit
+        expected = "mmol/L"
+    aliases = {"次/分": "bpm", "次/分钟": "bpm", "kg/m2": "kg/m²", "千克": "kg"}
+    if unit:
+        cleaned = unit.strip().lower()
+        if aliases.get(cleaned, cleaned) != expected.lower():
+            raise ValueError(f"{name} 请使用单位 {expected}")
+    return expected

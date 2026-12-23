@@ -116,6 +116,14 @@ def _should_push(recent: ScaleResult | None) -> tuple[bool, str | None]:
 @router.get("/scales", response_model=list[ScaleOut])
 async def list_scales(db: AsyncSession = Depends(get_db), member_id: Optional[int] = None):
     out = []
+    if member_id is not None:
+        from app.core.utils import compute_age
+        from app.models.family import FamilyMember
+        await _ensure_member(db, member_id)
+        member = await db.get(FamilyMember, member_id)
+        age = compute_age(member.birth_date)
+        if age is not None and age < 18:
+            return []
     for s in assessment_scales.list_scales():
         should_push = True
         reason = None
@@ -191,23 +199,6 @@ async def submit_scale(
     if scale is None:
         raise HTTPException(status_code=404, detail="量表不存在")
 
-    # frequency control: block duplicate same-day submission
-    recent = await _recent_result(db, member_id, code)
-    if recent is not None:
-        created = recent.created_at
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=timezone.utc)
-        elapsed = (datetime.now(timezone.utc) - created).total_seconds()
-        if elapsed < 3600 * 12:
-            retry_at = created + timedelta(hours=12)
-            raise HTTPException(
-                status_code=429,
-                detail=(
-                    "12 小时内不可重复测评同一量表，"
-                    f"可在 {retry_at.astimezone().strftime('%m-%d %H:%M')} 后重试"
-                ),
-            )
-
     # Reject incomplete or out-of-range submissions instead of scoring them as
     # 0 ("no depression") or producing a meaningless tier.
     problems = scale.validate_answers(payload.answers)
@@ -229,6 +220,23 @@ async def submit_scale(
     # item 9 (self-harm thoughts) must never be reported as "无明显抑郁 /
     # 状态良好" just because the total score is low.
     red_flags = scale.evaluate_red_flags(payload.answers)
+    # frequency control: block duplicate same-day submission
+    recent = await _recent_result(db, member_id, code)
+    if recent is not None and not red_flags:
+        created = recent.created_at
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        elapsed = (datetime.now(timezone.utc) - created).total_seconds()
+        if elapsed < 3600 * 12:
+            retry_at = created + timedelta(hours=12)
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "12 小时内不可重复测评同一量表，"
+                    f"可在 {retry_at.astimezone(timezone(timedelta(hours=8))).strftime('%m-%d %H:%M')}（北京时间）后重试"
+                ),
+            )
+
     if red_flags:
         primary = red_flags[0]
         interpretation = (

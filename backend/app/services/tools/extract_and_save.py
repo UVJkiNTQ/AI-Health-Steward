@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -93,7 +93,12 @@ class ExtractAndSaveTool(HealthTool):
             }
 
         measured_at_str = kwargs.get("measured_at")
-        measured_at = self._parse_datetime(measured_at_str) if measured_at_str else datetime.now(timezone.utc)
+        try:
+            measured_at = self._parse_datetime(measured_at_str) if measured_at_str else datetime.now(timezone.utc)
+        except (ValueError, TypeError):
+            return {"saved": False, "error": "无法识别测量时间"}
+        if measured_at > datetime.now(timezone.utc):
+            return {"saved": False, "error": "测量时间不能晚于当前时间"}
 
         # Server-side reference range + abnormal/critical evaluation. Uses the
         # same helper as manual entry and report archival so all three write
@@ -103,6 +108,11 @@ class ExtractAndSaveTool(HealthTool):
         # thresholds for everything else.
         from app.core.reference_ranges import evaluate_metric, plausible_range_error
 
+        from app.core.reference_ranges import normalize_unit
+        try:
+            unit = normalize_unit(metric_name, kwargs.get("unit"))
+        except ValueError as exc:
+            return {"saved": False, "error": str(exc)}
         value_f = float(value)
         member = await db.get(FamilyMember, member_id)
         age = _age(member.birth_date) if member else None
@@ -123,7 +133,7 @@ class ExtractAndSaveTool(HealthTool):
             member_id=member_id,
             metric_name=metric_name,
             value=value_f,
-            unit=kwargs.get("unit"),
+            unit=unit,
             reference_lower=ref_lo,
             reference_upper=ref_hi,
             is_abnormal=is_abnormal,
@@ -135,6 +145,9 @@ class ExtractAndSaveTool(HealthTool):
         db.add(record)
         await db.flush()
         await db.refresh(record)
+        if metric_name == "weight":
+            from app.api.routes.metrics import _sync_weight
+            await _sync_weight(db, member_id)
 
         # 功能①: 异常/危急指标自动生成复测/就医待办
         try:
@@ -144,7 +157,7 @@ class ExtractAndSaveTool(HealthTool):
                 record.is_abnormal, record.is_critical, record.id,
             )
         except Exception:  # noqa: BLE001
-            logger.exception("task generation failed for metric %s", record.id)
+            logger.error("task generation failed for metric %s", record.id)
 
         flag = "（异常）" if is_abnormal else ""
         return {
@@ -217,8 +230,6 @@ class ExtractAndSaveTool(HealthTool):
 
     @staticmethod
     def _parse_datetime(value: str) -> datetime:
-        """Parse an ISO datetime string, falling back to now on failure."""
-        try:
-            return datetime.fromisoformat(value)
-        except (ValueError, TypeError):
-            return datetime.now(timezone.utc)
+        """Model timestamps without offsets are Beijing local time."""
+        dt = datetime.fromisoformat(value)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone(timedelta(hours=8)))

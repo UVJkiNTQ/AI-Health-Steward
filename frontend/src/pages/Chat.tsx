@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useMemberStore } from '@/stores/memberStore'
 import { useChatStore } from '@/stores/chatStore'
-import { chatApi, type ReportRecord, proactiveApi } from '@/lib/api'
+import { chatApi, membersApi, type ReportRecord, proactiveApi } from '@/lib/api'
 import type { ChatMessage } from '@/types'
 import ChatBubble from '@/components/ChatBubble'
 import ReportConfirmModal from '@/components/ReportConfirmModal'
@@ -28,6 +28,7 @@ export default function Chat() {
   const error = memberChat?.error ?? null
   const pendingReport = memberChat?.pendingReport ?? null
   const extractingReport = memberChat?.extractingReport ?? false
+  const [memory, setMemory] = useState<{id: number; summary: string} | null>(null)
   const [isLoadingHistory, setIsLoadingHistory] = useState(false)
   const location = useLocation()
   const [input, setInput] = useState('')
@@ -39,7 +40,7 @@ export default function Chat() {
   const [showVisitPrep, setShowVisitPrep] = useState(false)
   const [visitPrepComplaint, setVisitPrepComplaint] = useState('')
   const [proactiveReplyTarget, setProactiveReplyTarget] = useState<string | null>(null)
-  void proactiveReplyTarget
+
   const scrollRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -88,6 +89,8 @@ export default function Chat() {
           source: h.source,
           message_type: h.message_type,
           metadata: h.metadata,
+          risk_level: (h.metadata as {risk_level?: ChatMessage['risk_level']})?.risk_level,
+          isHighRiskAlert: (h.metadata as {risk_level?: string})?.risk_level === 'A',
           isProactive: h.source === 'proactive',
         }))
         setHistory(id, restored)
@@ -177,7 +180,7 @@ export default function Chat() {
   }
 
   const handleSend = async () => {
-    if ((!input.trim() && !attachedFile) || isStreaming) return
+    if ((!input.trim() && !attachedFile) || isStreaming || isLoadingHistory) return
     if (!currentMemberId) {
       if (memberId != null) setError(memberId, '请先选择家庭成员')
       return
@@ -196,7 +199,8 @@ export default function Chat() {
       userMsg.content = `${userContent}\n[文件: ${attachedFile.name}]`
     }
     appendMessage(id, userMsg)
-    const userInput = input.trim()
+    const userInput = proactiveReplyTarget ? '回复健康提醒「' + proactiveReplyTarget + '」：' + input.trim() : input.trim()
+    setProactiveReplyTarget(null)
     const fileToSend = attachedFile
     const redactedToSend = attachedRedactedFiles
     setInput('')
@@ -223,6 +227,7 @@ export default function Chat() {
         } else if (chunk.type === 'report') {
           try {
             const report = JSON.parse(chunk.data) as ReportRecord
+            if (report.status === 'rejected') setError(id, '报告未能完整解析，请在报告管理中重试')
             if (report.status === 'pending') {
               setPendingReport(id, report)
               setExtractingReport(id, false)
@@ -261,7 +266,7 @@ export default function Chat() {
         content: fullContent || '(空回复)',
         timestamp: new Date().toISOString(),
         risk_level: riskLevel,
-        isHighRiskAlert: riskLevel === 'S' || riskLevel === 'A',
+        isHighRiskAlert: riskLevel === 'A',
         tool_calls: toolCalls,
         visit_intent: visitIntent?.visit_intent ?? false,
         visit_complaint: visitIntent?.complaint,
@@ -283,8 +288,15 @@ export default function Chat() {
     }
   }
 
+  useEffect(() => {
+    setInput('')
+    setAttachedFile(null)
+    setAttachedRedactedFiles([])
+    setProactiveReplyTarget(null)
+  }, [memberId])
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       handleSend()
     }
@@ -309,6 +321,8 @@ export default function Chat() {
             source: h.source,
             message_type: h.message_type,
             metadata: h.metadata,
+          risk_level: (h.metadata as {risk_level?: ChatMessage['risk_level']})?.risk_level,
+          isHighRiskAlert: (h.metadata as {risk_level?: string})?.risk_level === 'A',
             isProactive: h.source === 'proactive',
           }))
           setHistory(memberId, restored)
@@ -333,6 +347,8 @@ export default function Chat() {
             source: h.source,
             message_type: h.message_type,
             metadata: h.metadata,
+          risk_level: (h.metadata as {risk_level?: ChatMessage['risk_level']})?.risk_level,
+          isHighRiskAlert: (h.metadata as {risk_level?: string})?.risk_level === 'A',
             isProactive: h.source === 'proactive',
           }))
           setHistory(memberId, restored)
@@ -369,6 +385,24 @@ export default function Chat() {
         </div>
       </div>
 
+      <details className="px-4 py-2 text-sm" key={currentMemberId} onToggle={async e => {
+        if (!e.currentTarget.open || !memberId) return
+        try {
+          setMemory({ id: memberId, ...await membersApi.memory(memberId) })
+        } catch { setError(memberId, '读取记忆失败') }
+      }}>
+        <summary className="cursor-pointer">查看或清除长期记忆</summary>
+        {memory && memory.id === memberId && <>
+          <p className="max-h-40 overflow-auto whitespace-pre-wrap">{memory.summary || '暂无长期记忆'}</p>
+          {memory.summary && <button className="text-red-700" onClick={async () => {
+            if (!window.confirm('仅清除当前成员的长期记忆，保留对话记录？')) return
+            try {
+              await membersApi.clearMemory(memory.id)
+              setMemory({ id: memory.id, summary: '' })
+            } catch { setError(memory.id, '清除失败') }
+          }}>清除长期记忆</button>}
+        </>}
+      </details>
       {/* Messages */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto bg-bg-secondary px-3 py-3 sm:px-6 sm:py-4">
         {isLoadingHistory && (
@@ -395,9 +429,22 @@ export default function Chat() {
           </div>
         )}
 
+        {memberId && messages[0]?.id && !isLoadingHistory && !isStreaming && <button className="text-sm text-teal-700"
+          onClick={async () => {
+            setIsLoadingHistory(true)
+            try {
+              const older = await chatApi.getHistory(memberId, 50, messages[0].id)
+              if (!older.messages.length) { setError(memberId, '已到最早的对话'); return }
+              setHistory(memberId, [...older.messages.map(h => ({
+                ...h, role: h.role as 'user' | 'assistant', timestamp: h.created_at, isProactive: h.source === 'proactive',
+              })), ...messages])
+            } catch { setError(memberId, '无法读取更早的对话') }
+            finally { setIsLoadingHistory(false) }
+          }}>更早的对话</button>}
         {messages.map((msg, i) => (
           <ChatBubble
-            key={i}
+            key={String(memberId) + msg.timestamp + i}
+            member={members.find(m => m.id === memberId)}
             message={msg}
             onVisitPrep={(complaint) => { setVisitPrepComplaint(complaint); setShowVisitPrep(true) }}
             onProactiveReply={handleProactiveReply}
@@ -438,7 +485,7 @@ export default function Chat() {
             {attachedFile.name}
             {attachedRedactedFiles.length > 0 && (
               <span className="ml-2 rounded-full bg-green-50 px-2 py-0.5 text-xs text-green-700">
-                已脱敏{attachedRedactedFiles.length > 1 ? ` · ${attachedRedactedFiles.length}页` : ''}
+                已生成上传副本，请核对遮挡{attachedRedactedFiles.length > 1 ? ` · ${attachedRedactedFiles.length}页` : ''}
               </span>
             )}
           </span>
@@ -473,7 +520,7 @@ export default function Chat() {
             <div className="flex-1">
               <p className="text-sm font-medium text-slate-700">报告已解析完成</p>
               <p className="text-xs text-slate-500">
-                {pendingReport.report_type || '健康报告'} · {pendingReport.extraction?.metrics.length || 0} 项指标 · {pendingReport.extraction?.lab_tests.length || 0} 项检验 · {pendingReport.extraction?.exam_findings.length || 0} 项检查
+                {pendingReport.report_type || '健康报告'} · {pendingReport.extraction?.metrics?.length || 0} 项指标 · {pendingReport.extraction?.lab_tests?.length || 0} 项检验 · {pendingReport.extraction?.exam_findings?.length || 0} 项检查
               </p>
             </div>
             <button

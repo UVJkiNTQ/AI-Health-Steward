@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { apiFetch, BASE_URL } from '@/lib/api'
+import { useState, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { settingsApi, feishuApi, membersApi, type ProviderConfig, type ProviderUpdatePayload, type FeishuChannel } from '@/lib/api'
 import { useChatStore } from '@/stores/chatStore'
@@ -439,7 +440,7 @@ export default function Settings() {
               <h3 className="font-medium text-slate-800">数据导出</h3>
             </div>
             <p className="mb-4 text-sm text-slate-500">
-              导出全部家庭成员的健康数据为 JSON 文件。
+              JSON 仅包含结构化记录，不含报告原件和打码图片。
             </p>
             <button
               onClick={() => exportMutation.mutate()}
@@ -458,7 +459,7 @@ export default function Settings() {
               <h3 className="font-medium text-slate-800">清除数据</h3>
             </div>
             <p className="mb-4 text-sm text-slate-500">
-              删除所有健康数据，此操作不可恢复。建议先导出备份。
+              删除所有健康数据，此操作不可恢复。请先备份数据库、userdata 和 uploads，JSON 导出不含报告原件。
             </p>
             {!showWipeConfirm ? (
               <button
@@ -517,7 +518,7 @@ export default function Settings() {
                 settingsApi.updateUserdataPath(userdataPath).then((res) => {
                   setUserDataMsg(res.message)
                   settingsApi.getUserdataConfig().then((cfg) => setUserdataPath(cfg.userdata_dir))
-                })
+                }).catch(e => setUserDataMsg(e.message))
               }}
               className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm text-white transition hover:bg-primary-hover"
             >
@@ -668,10 +669,10 @@ function ChannelModal({ channel, members, onSave, onClose, saving }: ChannelModa
             <label className="mb-1 block text-sm text-slate-500">绑定成员</label>
             <select
               value={memberId ?? 0}
-              onChange={e => setMemberId(e.target.value ? Number(e.target.value) : null)}
+              onChange={e => setMemberId(Number(e.target.value) || null)}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-primary focus:outline-none"
             >
-              <option value={0}>默认本人（第一个成员）</option>
+              <option value={0}>未绑定（不处理消息）</option>
               {memberList.map(m => (
                 <option key={m.id} value={m.id}>{m.name}</option>
               ))}
@@ -723,6 +724,8 @@ interface PairedDeviceInfo {
 }
 
 function PairingSection() {
+  const codeTimer = useRef<number>()
+  useEffect(() => () => window.clearTimeout(codeTimer.current), [])
   const [pairingCode, setPairingCode] = useState<string | null>(null)
   const [codeExpiry, setCodeExpiry] = useState<number>(0)
   const [generating, setGenerating] = useState(false)
@@ -761,7 +764,7 @@ function PairingSection() {
   const generateCode = async () => {
     setGenerating(true)
     try {
-      const res = await fetch('/api/v1/pair/code', {
+      const res = await apiFetch(`${BASE_URL}/pair/code`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role: 'admin' }),
@@ -771,7 +774,8 @@ function PairingSection() {
       setPairingCode(data.code)
       setCodeExpiry(data.expires_in)
       // Auto-clear code after expiry
-      setTimeout(() => { setPairingCode(null) }, data.expires_in * 1000)
+      window.clearTimeout(codeTimer.current)
+      codeTimer.current = window.setTimeout(() => { setPairingCode(null) }, data.expires_in * 1000)
     } catch (e) {
       alert(e instanceof Error ? e.message : '生成配对码失败')
     } finally {
@@ -782,7 +786,7 @@ function PairingSection() {
   const loadDevices = async () => {
     setLoadingDevices(true)
     try {
-      const res = await fetch('/api/v1/pair/devices')
+      const res = await apiFetch(`${BASE_URL}/pair/devices`)
       if (res.ok) {
         setDevices(await res.json())
       }
@@ -793,7 +797,7 @@ function PairingSection() {
 
   const revokeDevice = async (id: number) => {
     if (!confirm('确定要吊销此设备的访问权限吗？')) return
-    await fetch(`/api/v1/pair/devices/${id}`, { method: 'DELETE' })
+    await apiFetch(`${BASE_URL}/pair/devices/${id}`, { method: 'DELETE' })
     loadDevices()
   }
 
@@ -812,7 +816,7 @@ function PairingSection() {
             <h3 className="font-medium text-slate-800">配置固定域名（推荐）</h3>
           </div>
           <p className="mb-3 text-sm text-slate-500">
-            临时地址重启后会变，导致手机需要重新配对。配置固定域名后，一次配对即可永久使用。
+            临时地址重启后会变，导致手机需要重新配对。配置固定域名后，令牌到期或关闭标签页后需重新配对。
           </p>
           <select
             value={setupMethod}
@@ -861,7 +865,7 @@ tunnel: health-steward
 credentials-file: ~/.cloudflared/<TUNNEL_ID>.json
 ingress:
   - hostname: ${domainInput || 'health.yourdomain.com'}
-    service: http://localhost:18000
+    service: http://localhost:5173
   - service: http_status:404
 EOF
 
@@ -893,7 +897,7 @@ cloudflared tunnel run health-steward`}</code></pre>
               )}
               <pre className="overflow-x-auto rounded bg-bg-tertiary p-2.5 text-xs text-slate-600"><code>{`# 安装 Caddy 后，编辑 Caddyfile
 ${domainInput || 'health.yourdomain.com'} {
-    reverse_proxy localhost:18000
+    reverse_proxy localhost:5173
 }
 
 # 启动
@@ -919,7 +923,7 @@ caddy run`}</code></pre>
               {tailscaleIp && (
                 <div className="rounded-field bg-primary-light px-3 py-2 text-sm">
                   <span className="text-slate-500">手机端服务器地址：</span>
-                  <code className="font-mono font-medium text-primary">http://{tailscaleIp}:18000</code>
+                  <code className="font-mono font-medium text-primary">http://{tailscaleIp}:5173</code>
                 </div>
               )}
               <pre className="overflow-x-auto rounded bg-bg-tertiary p-2.5 text-xs text-slate-600"><code>{`# 电脑和手机都装 Tailscale，加入同一网络
@@ -931,7 +935,7 @@ tailscale ip -4
 # 例如输出：${tailscaleIp || '100.64.0.1'}
 
 # 手机端配对时填写
-http://${tailscaleIp || '100.64.0.1'}:18000`}</code></pre>
+http://${tailscaleIp || '100.64.0.1'}:5173`}</code></pre>
               <p className="text-xs text-slate-400">无需域名，IP 固定不变。手机需安装 Tailscale App 并保持运行。</p>
             </div>
           )}
@@ -944,7 +948,7 @@ http://${tailscaleIp || '100.64.0.1'}:18000`}</code></pre>
             <h3 className="font-medium text-slate-800">配对新设备</h3>
           </div>
           <p className="mb-4 text-sm text-slate-500">
-            生成一次性配对码，在手机端输入即可绑定。配对后手机可通过公网安全访问家庭健康数据。
+            生成一次性配对码，在手机端输入即可绑定。仅向可信设备开放，远程访问请使用 HTTPS。
           </p>
           {pairingCode ? (
             <div className="flex flex-col items-center gap-3 rounded-lg bg-primary-light p-6">
@@ -954,7 +958,7 @@ http://${tailscaleIp || '100.64.0.1'}:18000`}</code></pre>
                 let addr = serverUrl
                 if (setupMethod === 'cloudflare' && domainInput) addr = `https://${domainInput}`
                 else if (setupMethod === 'caddy' && domainInput) addr = `https://${domainInput}`
-                else if (setupMethod === 'tailscale' && tailscaleIp) addr = `http://${tailscaleIp}:18000`
+                else if (setupMethod === 'tailscale' && tailscaleIp) addr = `http://${tailscaleIp}:5173`
                 return addr ? (
                   <div className="mt-2 w-full border-t border-primary/20 pt-3 text-center">
                     <p className="text-xs text-slate-500">手机端服务器地址填写：</p>

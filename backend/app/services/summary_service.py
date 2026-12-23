@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+
+LOCAL_ZONE = timezone(timedelta(hours=8))
 from typing import Any
 
 from sqlalchemy import select
@@ -30,8 +32,8 @@ async def _load_metrics(db: AsyncSession, member_id: int, start: date, end: date
     result = await db.execute(
         select(MetricRecord).where(
             MetricRecord.member_id == member_id,
-            MetricRecord.measured_at >= datetime.combine(start, datetime.min.time()),
-            MetricRecord.measured_at <= datetime.combine(end, datetime.max.time()),
+            MetricRecord.measured_at >= datetime.combine(start, datetime.min.time(), LOCAL_ZONE),
+            MetricRecord.measured_at <= datetime.combine(end, datetime.max.time(), LOCAL_ZONE),
         ).order_by(MetricRecord.measured_at.asc())
     )
     return list(result.scalars().all())
@@ -54,7 +56,7 @@ async def _load_latest_metrics(db: AsyncSession, member_id: int) -> dict[str, di
         latest[m.metric_name] = {
             "metric": m.metric_name,
             "label": _metric_label(m.metric_name),
-            "value": m.value,
+            "value": m.text_value or m.value,
             "text_value": m.text_value,
             "unit": m.unit or "",
             "is_abnormal": m.is_abnormal,
@@ -71,15 +73,15 @@ async def _load_profile_events(
     d_res = await db.execute(
         select(Diagnosis).where(
             Diagnosis.member_id == member_id,
-            Diagnosis.created_at >= datetime.combine(start, datetime.min.time()),
-            Diagnosis.created_at <= datetime.combine(end, datetime.max.time()),
+            Diagnosis.created_at >= datetime.combine(start, datetime.min.time(), LOCAL_ZONE),
+            Diagnosis.created_at <= datetime.combine(end, datetime.max.time(), LOCAL_ZONE),
         )
     )
     m_res = await db.execute(
         select(Medication).where(
             Medication.member_id == member_id,
-            Medication.created_at >= datetime.combine(start, datetime.min.time()),
-            Medication.created_at <= datetime.combine(end, datetime.max.time()),
+            Medication.created_at >= datetime.combine(start, datetime.min.time(), LOCAL_ZONE),
+            Medication.created_at <= datetime.combine(end, datetime.max.time(), LOCAL_ZONE),
         )
     )
     return list(d_res.scalars().all()), list(m_res.scalars().all())
@@ -119,6 +121,7 @@ def _build_stats(metrics: list[MetricRecord]) -> dict[str, Any]:
             "avg": round(sum(values) / len(values), 2) if values else None,
             "count": len(recs),
             "abnormal_last": last.is_abnormal,
+            "abnormal_count": sum(bool(r.is_abnormal or r.is_critical) for r in recs),
             "reference_lower": last.reference_lower,
             "reference_upper": last.reference_upper,
         })
@@ -158,6 +161,7 @@ def _build_events(metrics: list[MetricRecord]) -> dict[str, Any]:
         ever_critical = any(r.is_critical for r in recs)
         if ever_critical:
             item = _event_item(last)
+            item["critical_event"] = _event_item(next(r for r in reversed(recs) if r.is_critical))
             item["had_critical"] = True  # was critical this period, needs continued attention
             item["latest_critical"] = last.is_critical
             critical.append(item)
@@ -188,7 +192,9 @@ def _render_markdown(
     n_critical = len(events.get("critical", []))
     lines.append("## 本期概览")
     lines.append(f"- 数据记录：{n_records} 条")
-    lines.append(f"- 异常指标：{n_abnormal} 项")
+    n_flagged = sum(t.get("abnormal_count", 0) for t in stats.get("trends", []))
+    lines.append(f"- 本期异常读数：{n_flagged} 条")
+    lines.append(f"- 最近仍异常指标：{n_abnormal} 项")
     lines.append(f"- 危急指标：{n_critical} 项")
     if diagnoses:
         lines.append(f"- 新增诊断：{len(diagnoses)} 项")
@@ -218,7 +224,8 @@ def _render_markdown(
         for e in events["critical"]:
             title = f"⛔ {e['label']}"
             if e.get("had_critical") and not e.get("latest_critical"):
-                title += "（曾危急，需持续关注）"
+                entry = e.get("critical_event", e)
+                title += f"（曾危急，需持续关注，{entry['date']} 记录 {entry['value']} {entry['unit']}）"
             line = f"- {title}：{e['value']} {e['unit']}（最近 {e['date']}）"
             if e.get("context"):
                 line += f"（来源：{e['context']}）"
@@ -249,8 +256,10 @@ def _render_markdown(
         suggestions.append("存在危急指标，请尽快就医复查。")
     if events.get("abnormal"):
         suggestions.append(f"有 {n_abnormal} 项指标异常，建议按需复查并调整生活方式。")
-    if not events.get("critical") and not events.get("abnormal"):
-        suggestions.append("本期指标整体平稳，请继续保持健康生活方式。")
+    if n_flagged and not n_abnormal and not n_critical:
+        suggestions.append("本期曾有异常，请结合历次记录核对复测情况。")
+    elif not events.get("critical") and not events.get("abnormal"):
+        suggestions.append("本期未检出持续异常标记，数据可能不完整，请结合原始记录核对。")
     if suggestions:
         lines.append("## 建议")
         for s in suggestions:
@@ -271,11 +280,11 @@ async def generate_summary(
     """Generate and persist a summary for a period (defaults to the recent period)."""
     if period not in _PERIOD_DAYS:
         period = "monthly"
-    today = date.today()
+    today = datetime.now(LOCAL_ZONE).date()
     if period_end is None:
         period_end = today
     if period_start is None:
-        period_start = today - timedelta(days=_PERIOD_DAYS[period])
+        period_start = period_end - timedelta(days=_PERIOD_DAYS[period] - 1)
 
     metrics = await _load_metrics(db, member_id, period_start, period_end)
     latest_metrics = await _load_latest_metrics(db, member_id)
@@ -306,6 +315,12 @@ async def generate_summary(
 
     content = _render_markdown(period, period_start, period_end, stats, events, diagnoses, medications)
 
+    if events["abnormal"]:
+        await _sync_recheck_tasks(db, member_id, [
+            {"指标": event["label"], "理由": "最近一次记录异常，建议核对复查计划"}
+            for event in events["abnormal"]
+        ])
+
     # Optional LLM enrichment — best-effort, never blocks generation.
     recheck_md = ""
     try:
@@ -314,7 +329,7 @@ async def generate_summary(
             await _sync_recheck_tasks(db, member_id, recheck_items)
         content = await _maybe_enrich(period, content, stats, events, recheck_md)
     except Exception:  # noqa: BLE001
-        logger.exception("LLM summary enrichment failed, using rule-based copy")
+        logger.error("LLM summary enrichment failed, using rule-based copy")
 
     summary = HealthSummary(
         member_id=member_id,
@@ -424,7 +439,7 @@ async def _maybe_enrich(
     parts = [rule_content]
     if recheck_md:
         parts.append("\n## 建议复查\n" + recheck_md)
-    if resp and getattr(resp, "content", None):
+    if resp and getattr(resp, "content", None) and not any(phrase in resp.content for phrase in ("停药", "停用", "换药", "减量", "加量", "调整剂量")):
         parts.append("\n## AI 解读\n" + resp.content.strip())
     return "\n".join(parts)
 
@@ -446,7 +461,7 @@ async def _model_recheck_suggestions(
     # so model shorthand like "HDL-C" cannot break categorization.
     cat_groups: dict[str, list[dict[str, Any]]] = {}
     for name, m in latest_metrics.items():
-        if name in updated:
+        if name in updated and not m.get("is_abnormal"):
             continue
         cat = _metric_to_check_category(name)
         val = m.get("text_value") if m.get("text_value") is not None else m.get("value")
@@ -458,10 +473,10 @@ async def _model_recheck_suggestions(
             "日期": (m.get("measured_at") or "")[:10],
         })
     if not cat_groups:
-        return "本期所有指标均已更新，暂无需要复查的项目。", []
+        return "没有可供模型评估的其他项目，请结合本期记录核对。", []
 
     system = (
-        "你是家庭健康管家。以下是小结周期内\"未更新\"的指标，已按检查大类分组。"
+        "你是家庭健康管家。以下是未更新或仍异常的指标，已按检查大类分组。"
         "结合医学知识判断：每个检查大类是否应当安排复查（距上次过久或上次结果异常需关注）。"
         "只输出需要复查的大类。"
         "严格只输出 JSON 数组，不要任何其他文字，字段为 指标/建议/理由，例如："
@@ -481,12 +496,12 @@ async def _model_recheck_suggestions(
         )
         text = resp.content.strip() if resp and getattr(resp, "content", None) else ""
     except Exception:  # noqa: BLE001
-        logger.exception("model recheck suggestion failed")
+        logger.error("model recheck suggestion failed")
         text = ""
 
     items = _parse_recheck_json(text, list(cat_groups.keys()))
     if not items:
-        return "本期暂无需要复查的指标。", []
+        return "未获得额外复查建议，请结合原始记录核对。", []
     lines = [f"- ⏰ {i['指标']}：{i['建议']}（{i['理由']}）" for i in items]
     return "\n".join(lines), items
 
@@ -505,7 +520,7 @@ def _parse_recheck_json(text: str, candidates: list[dict[str, Any]]) -> list[dic
         return []
     result = []
     for d in data:
-        if isinstance(d, dict) and d.get("指标"):
+        if isinstance(d, dict) and d.get("指标") and (not candidates or d["指标"] in candidates):
             result.append({
                 "指标": str(d.get("指标")),
                 "建议": str(d.get("建议", "建议复查")),
@@ -529,6 +544,10 @@ _RECHECK_DUE_HINTS: list[tuple[tuple[str, ...], int, str]] = [
 
 def _recheck_due(suggestion: str) -> tuple[int, str]:
     """Map a model's recheck suggestion to (days, priority); defaults to 30d/normal."""
+    import re
+    match = re.search(r"(\d+)个?月", suggestion)
+    if match and int(match[1]) >= 10:
+        return 30 * int(match[1]), "normal"
     for hints, days, priority in _RECHECK_DUE_HINTS:
         if any(h in suggestion for h in hints):
             return days, priority
@@ -602,7 +621,7 @@ async def _sync_recheck_tasks(
         # most urgent = min days; tie-break by higher priority
         best = min(grp, key=lambda it: (_recheck_due(it.get("建议", ""))[0], _PRIO_RANK.get(_recheck_due(it.get("建议", ""))[1], 2)))
         days, priority = _recheck_due(best.get("建议", ""))
-        due = date.today() + timedelta(days=days) if days > 0 else date.today()
+        due = datetime.now(LOCAL_ZONE).date() + timedelta(days=days) if days > 0 else datetime.now(LOCAL_ZONE).date()
         title = f"复查{cat}"
         detail_lines = []
         for it in grp:
@@ -621,8 +640,9 @@ async def _sync_recheck_tasks(
         )).scalars().first()
         if existing is not None:
             # 模型判断接管复查时间：校准已存在待办的到期日/优先级/说明
-            existing.due_date = due
-            existing.priority = priority
+            existing.due_date = min(existing.due_date, due) if existing.due_date else due
+            if _PRIO_RANK.get(priority, 2) < _PRIO_RANK.get(existing.priority, 2):
+                existing.priority = priority
             existing.description = description
             updated += 1
             continue

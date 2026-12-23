@@ -66,14 +66,36 @@ async def update_member(
     data = payload.model_dump(exclude_unset=True)
     if "relationship" in data:
         data["member_relation"] = data.pop("relationship")
+    from app.core.utils import compute_age
+    from app.core.reference_ranges import evaluate_metric, known_metric_names
+    from app.models.health import MetricRecord
+    old_age = compute_age(member.birth_date)
+    if "weight" in data or "height" in data:
+        latest = await db.scalar(select(MetricRecord.value).where(
+            MetricRecord.member_id == member_id, MetricRecord.metric_name == "weight",
+            MetricRecord.value.is_not(None)
+        ).order_by(MetricRecord.measured_at.desc(), MetricRecord.id.desc()).limit(1))
+        if latest is not None:
+            data["weight"] = latest
+        data.pop("bmi", None)
     # Recompute BMI if height/weight changed and bmi not explicitly provided
     if ("height" in data or "weight" in data) and "bmi" not in data:
         height = data.get("height", member.height)
         weight = data.get("weight", member.weight)
-        if height and weight and height > 0:
-            data["bmi"] = round(weight / (height / 100) ** 2, 1)
+        data["bmi"] = round(weight / (height / 100) ** 2, 1) if height and weight else None
     for key, value in data.items():
+        if value is None and not getattr(FamilyMember, key).property.columns[0].nullable:
+            raise HTTPException(422, f"{key} 不能为空")
         setattr(member, key, value)
+    age = compute_age(member.birth_date)
+    if "birth_date" in data and (old_age is not None and old_age < 18) != (age is not None and age < 18):
+        rows = await db.scalars(select(MetricRecord).where(
+            MetricRecord.member_id == member_id, MetricRecord.metric_name.in_(known_metric_names()),
+            MetricRecord.source_type.in_(("manual", "chat_extract")), MetricRecord.value.is_not(None)
+        ))
+        for row in rows:
+            row.reference_lower, row.reference_upper, row.is_abnormal, row.is_critical = evaluate_metric(
+                row.metric_name, row.value, age)
     await db.flush()
     await db.refresh(member)
     return _to_response(member)
@@ -109,7 +131,7 @@ def _to_response(m: FamilyMember) -> FamilyMemberResponse:
         birth_date=m.birth_date, height=m.height,
         weight=m.weight, bmi=m.bmi, blood_type=m.blood_type,
         relationship=m.member_relation,
-        region=m.region, occupation=m.occupation,
+        region=m.region, occupation=m.occupation, egfr=m.egfr,
         is_pregnant=m.is_pregnant, is_preparing_pregnancy=m.is_preparing_pregnancy,
         has_sexual_history=m.has_sexual_history, contrast_allergy=m.contrast_allergy,
         has_pacemaker=m.has_pacemaker, has_metal_implant=m.has_metal_implant,
@@ -118,3 +140,18 @@ def _to_response(m: FamilyMember) -> FamilyMemberResponse:
         has_heart_failure=m.has_heart_failure,
         created_at=m.created_at, updated_at=m.updated_at,
     )
+
+
+@router.get("/{member_id}/memory")
+async def read_memory(member_id: int, db: AsyncSession = Depends(get_db)):
+    member = await _get_member_or_404(db, member_id)
+    return {"summary": member.memory_summary or ""}
+
+
+@router.delete("/{member_id}/memory")
+async def clear_memory(member_id: int, db: AsyncSession = Depends(get_db)):
+    member = await _get_member_or_404(db, member_id)
+    member.memory_summary = None
+    member.memory_summary_updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"summary": ""}

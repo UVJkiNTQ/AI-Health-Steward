@@ -11,7 +11,7 @@
 #   - backend: uses the image's production CMD (no --reload, no --reload-dir),
 #     disables the watchfiles polling override, and sets APP_DEBUG=false so
 #     SQL echo + verbose logging are off.
-#   - frontend: serves the pre-built production bundle (vite preview) instead
+#   - frontend: serves the pre-built production bundle (nginx) instead
 #     of the live Vite dev server.
 #   - removes the host source bind-mount (image code is used), keeping only the
 #     persistent `userdata` volume.
@@ -30,7 +30,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-health_steward}
       POSTGRES_USER: ${POSTGRES_USER:-health}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
       - "127.0.0.1:15432:5432"
     volumes:
@@ -46,6 +46,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: health-steward-backend
+    user: "${STEWARD_UID:-1000}:${STEWARD_GID:-1000}"
     restart: unless-stopped
     environment:
       # Production: no hot-reload watcher. `--reload` and the
@@ -57,7 +58,7 @@ services:
       USERDATA_DIR: "/app/userdata"
       UPLOAD_DIR: "/app/uploads"
     ports:
-      - "18000:8000"
+      - "127.0.0.1:18000:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

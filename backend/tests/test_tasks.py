@@ -1,6 +1,7 @@
 """Tests for health task service (auto-generation + overview logic)."""
 from __future__ import annotations
 
+from app.core.utils import beijing_today
 from datetime import date, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +14,7 @@ from app.models.tasks import HealthTask
 def _mock_db():
     """Return an AsyncSession-like mock whose execute() returns empty scalars()."""
     db = AsyncMock()
+    db.add = MagicMock()
     result = MagicMock()
     result.scalars.return_value.first.return_value = None
     result.scalars.return_value.all.return_value = []
@@ -42,7 +44,7 @@ async def test_critical_metric_generates_immediate_task():
     assert task is not None
     assert task.task_type == "recheck"
     assert task.priority == "critical"
-    assert task.due_date == date.today()
+    assert task.due_date == beijing_today()
     assert "收缩压" in task.title
 
 
@@ -113,11 +115,11 @@ async def test_checkup_generates_task():
     task = await task_service.handle_checkup_generated(db, 6, "预约CT", 2)
     assert task is not None
     assert task.task_type == "checkup"
-    assert task.due_date == date.today() + timedelta(days=90)
+    assert task.due_date == beijing_today() + timedelta(days=90)
 
 
 def test_overview_counts_open_and_overdue():
-    today = date.today()
+    today = beijing_today()
     tasks = [
         _task(member_id=6, due_date=today - timedelta(days=1), priority="critical"),
         _task(member_id=6, due_date=today + timedelta(days=5), priority="normal"),
@@ -125,6 +127,7 @@ def test_overview_counts_open_and_overdue():
         _task(member_id=7, due_date=today + timedelta(days=2), priority="normal"),
     ]
     db = AsyncMock()
+    db.add = MagicMock()
     result = MagicMock()
     result.scalars.return_value.all.return_value = tasks
     db.execute.side_effect = lambda *a, **k: result

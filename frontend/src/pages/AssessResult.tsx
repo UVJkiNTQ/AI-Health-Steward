@@ -11,6 +11,7 @@ const RISK_STYLE: Record<string, string> = {
   moderate: 'bg-amber-50 text-amber-700 border-amber-200',
   moderately_severe: 'bg-orange-50 text-orange-700 border-orange-200',
   severe: 'bg-red-50 text-red-700 border-red-200',
+  critical: 'bg-red-50 text-red-800 border-red-400',
   high: 'bg-red-50 text-red-700 border-red-200',
 }
 const RISK_BAR: Record<string, string> = {
@@ -20,6 +21,7 @@ const RISK_BAR: Record<string, string> = {
   moderate: 'bg-amber-500',
   moderately_severe: 'bg-orange-500',
   severe: 'bg-red-600',
+  critical: 'bg-red-800',
   high: 'bg-red-600',
 }
 
@@ -203,7 +205,7 @@ export default function AssessResult() {
     )
   }
 
-  const isHigh = ['high', 'severe', 'moderately_severe'].includes(result.risk_level)
+  const isHigh = ['critical', 'high', 'severe', 'moderately_severe'].includes(result.risk_level)
   const levelLabel = detail?.thresholds?.find((t) => t.level === result.risk_level)?.label ?? result.risk_label
 
   return (

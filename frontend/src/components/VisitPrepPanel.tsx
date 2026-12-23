@@ -8,7 +8,7 @@ import { metricLabel } from '@/lib/api'
 const DEPARTMENTS = [
   '心内科', '内分泌科', '神经内科', '呼吸科', '消化科',
   '骨科', '眼科', '皮肤科', '泌尿科', '精神心理科',
-  '耳鼻喉科', '口腔科', '妇科', '急诊科', '全科', '其他',
+  '耳鼻喉科', '口腔科', '妇科', '产科', '儿科', '急诊科', '全科', '其他',
 ]
 
 const AVAILABLE_METRICS = [
@@ -39,6 +39,7 @@ export default function VisitPrepPanel({ memberId, initialComplaint = '', onClos
 
   // Auto-suggest department when complaint changes
   useEffect(() => {
+    setDepartment('')
     if (complaint.trim().length < 2) return
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(async () => {

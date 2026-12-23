@@ -1,6 +1,7 @@
 """Pydantic schemas for FamilyMember."""
 from __future__ import annotations
 
+from app.core.utils import beijing_today
 from datetime import date, datetime
 from typing import Optional
 
@@ -37,12 +38,26 @@ def _clean_member_name(v: Optional[str]) -> Optional[str]:
 
 def _clean_birth_date(v: Optional[date]) -> Optional[date]:
     """A birth date in the future makes the computed age negative."""
-    if v is not None and v > date.today():
+    if v is not None and v > beijing_today():
         raise ValueError("出生日期不能晚于今天")
     return v
 
 
 class FamilyMemberCreate(FamilyMemberBase):
+    egfr: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    is_pregnant: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    is_preparing_pregnancy: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    has_sexual_history: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    contrast_allergy: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    has_pacemaker: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    has_metal_implant: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    on_anticoagulant: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    claustrophobia: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    is_breastfeeding: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    has_coagulopathy: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+    has_heart_failure: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
+
+
     bmi: Optional[float] = None  # auto-computed if height & weight given
 
     # Validators live on the input schemas only. Putting them on
@@ -85,6 +100,7 @@ class FamilyMemberUpdate(BaseModel):
     bmi: Optional[float] = None
     region: Optional[str] = Field(None, max_length=64)
     occupation: Optional[str] = Field(None, max_length=64)
+    egfr: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     is_pregnant: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
     is_preparing_pregnancy: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
     has_sexual_history: Optional[str] = Field(None, pattern=r"^(yes|no|unknown)$")
@@ -109,6 +125,7 @@ class FamilyMemberUpdate(BaseModel):
 
 
 class FamilyMemberResponse(FamilyMemberBase):
+    egfr: Optional[float] = None
     id: int
     bmi: Optional[float] = None
     region: Optional[str] = None

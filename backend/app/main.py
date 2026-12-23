@@ -16,24 +16,20 @@ from app.services.patrol_engine import patrol_loop
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Start Feishu channels if any are configured
-    asyncio.ensure_future(feishu_bot.start_all())
-    # Periodic health-summary auto-generation (natural week/month/year first day)
-    scheduler_task = asyncio.ensure_future(scheduler_loop(async_session_factory))
-    # V1.4: Proactive health patrol engine
-    patrol_task = asyncio.ensure_future(patrol_loop(async_session_factory))
-    yield
-    scheduler_task.cancel()
-    patrol_task.cancel()
+    jobs = []
+    config = get_settings()
+    if not config.OFFLINE_MODE:
+        jobs.append(asyncio.create_task(feishu_bot.start_all()))
+    if config.AUTO_AI_ENABLED:
+        jobs.extend(asyncio.create_task(loop(async_session_factory))
+                    for loop in (scheduler_loop, patrol_loop))
     try:
-        await scheduler_task
-    except asyncio.CancelledError:
-        pass
-    try:
-        await patrol_task
-    except asyncio.CancelledError:
-        pass
-    await feishu_bot.stop_all()
+        yield
+    finally:
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        await feishu_bot.stop_all()
 
 
 app = FastAPI(
@@ -41,12 +37,9 @@ app = FastAPI(
     version="0.1.0",
     debug=settings.APP_DEBUG,
     lifespan=lifespan,
+    openapi_url="/openapi.json" if settings.APP_DEBUG else None,
 )
 
-# CORS: Capacitor iOS WKWebView sends Origin: capacitor://localhost
-# and Android sends Origin: https://localhost — both are non-standard origins
-# that can't be pre-listed. Like openGym, we reflect any Origin back.
-# We never send Allow-Credentials (auth is Bearer token, not cookies).
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response as StarletteResponse
 
@@ -72,6 +65,29 @@ class CORSSecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         origin = request.headers.get("origin", "")
         allowed = self._is_allowed_origin(origin)
+
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if (origin and not allowed and request.headers.get("sec-fetch-site") != "same-origin") or (
+                not origin and request.headers.get("sec-fetch-site") == "cross-site"
+            ):
+                return StarletteResponse(status_code=403)
+            media = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if media not in {"application/json", "multipart/form-data"} and (
+                request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
+            ):
+                return StarletteResponse(status_code=415)
+
+            if media == "multipart/form-data":
+                from app.core.security import require_auth, _bearer_scheme
+                from fastapi import HTTPException
+                try:
+                    await require_auth(request, await _bearer_scheme(request))
+                except HTTPException as exc:
+                    return StarletteResponse(status_code=exc.status_code)
+                if not request.headers.get("content-length", "").isdigit():
+                    return StarletteResponse(status_code=411)
+                if int(request.headers["content-length"]) > 80 * 1024 * 1024:
+                    return StarletteResponse(status_code=413)
 
         # Handle preflight OPTIONS
         if request.method == "OPTIONS" and origin:
@@ -109,3 +125,12 @@ app.include_router(pairing_router)
 @app.get("/health", tags=["health"])
 async def health_check() -> dict[str, str]:
     return {"status": "ok"}
+
+
+from sqlalchemy.orm.exc import StaleDataError
+from fastapi.responses import JSONResponse
+
+
+@app.exception_handler(StaleDataError)
+async def stale_write(request, exc):
+    return JSONResponse(status_code=409, content={"detail": "记录已更新，请刷新后再试"})

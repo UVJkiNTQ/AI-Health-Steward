@@ -25,7 +25,7 @@ function authHeaders(extra?: HeadersInit): Record<string, string> {
     })
   }
   try {
-    const token = localStorage.getItem('auth_token')
+    const token = sessionStorage.getItem('auth_token')
     if (token && !headers['authorization'] && !headers['Authorization']) {
       headers['Authorization'] = `Bearer ${token}`
     }
@@ -35,6 +35,12 @@ function authHeaders(extra?: HeadersInit): Record<string, string> {
   return headers
 }
 
+export async function apiFetch(url: string, options: RequestInit = {}) {
+  const response = await fetch(url, { ...options, headers: authHeaders(options.headers) })
+  if (response.status === 401) window.dispatchEvent(new Event('session-expired'))
+  return response
+}
+
 // Generic fetch wrapper with JSON handling and error normalization
 async function request<T>(
   path: string,
@@ -42,7 +48,7 @@ async function request<T>(
 ): Promise<T> {
   const url = `${BASE_URL}${path}`
   const { headers: optHeaders, ...rest } = options
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     ...rest,
     headers: { 'Content-Type': 'application/json', ...authHeaders(optHeaders) },
   })
@@ -51,7 +57,9 @@ async function request<T>(
     let message = `HTTP ${res.status}`
     try {
       const body = await res.json()
-      message = body.detail ?? body.message ?? message
+      message = Array.isArray(body.detail)
+        ? body.detail.map((d: { msg: string }) => d.msg).join('，')
+        : body.detail ?? body.message ?? message
     } catch {
       // response body not JSON, use default message
     }
@@ -65,6 +73,8 @@ async function request<T>(
 // ---- Family Members ----
 
 export const membersApi = {
+  memory: (id: number) => request<{ summary: string }>(`/members/${id}/memory`),
+  clearMemory: (id: number) => request(`/members/${id}/memory`, { method: 'DELETE' }),
   list: () => request<FamilyMember[]>('/members'),
 
   get: (id: number) => request<FamilyMember>(`/members/${id}`),
@@ -88,8 +98,22 @@ export const membersApi = {
 // ---- Metric Records ----
 
 export const metricsApi = {
-  list: (memberId: number) =>
-    request<MetricRecord[]>(`/members/${memberId}/metrics`),
+  createGroup: (id: number, entries: unknown[], height?: number) =>
+    request<MetricRecord[]>(`/members/${id}/metrics/batch`, {
+      method: 'POST', body: JSON.stringify({ entries, height }),
+    }),
+  editGroup: (id: number, entries: unknown[]) =>
+    request<MetricRecord[]>(`/members/${id}/metrics/batch`, {
+      method: 'PUT', body: JSON.stringify(entries),
+    }),
+  list: async (memberId: number, latest = false) => {
+    const rows: MetricRecord[] = []
+    while (true) {
+      const page = await request<MetricRecord[]>(`/members/${memberId}/metrics?offset=${rows.length}&limit=500&latest=${latest}`)
+      rows.push(...page)
+      if (page.length < 500) return rows
+    }
+  },
 
   getByName: (memberId: string, metricName: string) =>
     request<MetricRecord[]>(`/members/${memberId}/metrics/${encodeURIComponent(metricName)}`),
@@ -131,12 +155,15 @@ interface ChatHistoryResponse {
 }
 
 export const chatApi = {
+  confirmDraft: (id: number, draft: string, items: unknown[]) => request(`/members/${id}/chat/confirm?draft_id=${encodeURIComponent(draft)}`, {
+    method: 'POST', body: JSON.stringify(items),
+  }),
   getHistory: async (memberId: number, limit?: number, beforeId?: number): Promise<ChatHistoryResponse> => {
     const params = new URLSearchParams()
     if (limit) params.set('limit', String(limit))
     if (beforeId) params.set('before_id', String(beforeId))
     const qs = params.toString() ? `?${params}` : ''
-    const res = await fetch(`${BASE_URL}/members/${memberId}/chat/history${qs}`)
+    const res = await apiFetch(`${BASE_URL}/members/${memberId}/chat/history${qs}`)
     if (!res.ok) {
       const body = await res.json().catch(() => ({}))
       throw new ApiError(body.detail ?? `HTTP ${res.status}`, res.status)
@@ -157,7 +184,7 @@ export const chatApi = {
     if (redactedFiles && redactedFiles.length > 0) {
       redactedFiles.forEach((rf) => formData.append('redacted_files', rf))
     }
-    const res = await fetch(`${BASE_URL}/members/${memberId}/chat`, {
+    const res = await apiFetch(`${BASE_URL}/members/${memberId}/chat`, {
       method: 'POST',
       headers: authHeaders(),
       body: formData,
@@ -181,7 +208,7 @@ export const chatApi = {
     if (redactedFiles && redactedFiles.length > 0) {
       redactedFiles.forEach((rf) => formData.append('redacted_files', rf))
     }
-    const res = await fetch(`${BASE_URL}/members/${memberId}/chat/stream`, {
+    const res = await apiFetch(`${BASE_URL}/members/${memberId}/chat/stream`, {
       method: 'POST',
       headers: authHeaders(),
       body: formData,
@@ -247,7 +274,7 @@ export interface ProactiveMessage {
 
 export const proactiveApi = {
   listMessages: async (memberId: number, limit = 20): Promise<ProactiveMessage[]> => {
-    const res = await fetch(`${BASE_URL}/members/${memberId}/proactive/messages?limit=${limit}`)
+    const res = await apiFetch(`${BASE_URL}/members/${memberId}/proactive/messages?limit=${limit}`)
     if (!res.ok) throw new ApiError(`HTTP ${res.status}`, res.status)
     const data = await res.json()
     return data.messages ?? []
@@ -351,6 +378,7 @@ export interface ProfileSummary {
   medications: MedicationItem[]
   allergies: AllergyItem[]
   lifestyles: LifestyleItem[]
+  family_history: { id: number; relation: string; disease_name: string }[]
   surgeries: SurgeryItem[]
   vaccinations: VaccinationItem[]
 }
@@ -374,6 +402,9 @@ export const profileApi = {
   addLifestyle: (memberId: number, data: { category: string; status: string; frequency?: string; recorded_at?: string }) =>
     request<LifestyleItem>(`/members/${memberId}/profile/lifestyles`, { method: 'POST', body: JSON.stringify(data) }),
 
+  addFamilyHistory: (memberId: number, data: Record<string, unknown>) =>
+    request(`/members/${memberId}/profile/family-history`, { method: 'POST', body: JSON.stringify(data) }),
+
   addSurgery: (memberId: number, data: { surgery_name: string; surgery_date?: string; hospital?: string; notes?: string }) =>
     request<SurgeryItem>(`/members/${memberId}/profile/surgeries`, { method: 'POST', body: JSON.stringify(data) }),
 
@@ -388,6 +419,8 @@ export const profileApi = {
 // ---- Report Extraction ----
 
 export interface ExtractedMetric {
+  measured_at?: string
+  is_critical?: boolean
   metric_name: string
   label: string
   value: number | string
@@ -410,6 +443,8 @@ export interface ExtractedMedication {
 }
 
 export interface ExtractedLabTest {
+  measured_at?: string
+  is_critical?: boolean
   report_name: string
   test_name: string
   value: number | string
@@ -420,6 +455,8 @@ export interface ExtractedLabTest {
 }
 
 export interface ExtractedExamFinding {
+  measured_at?: string
+  is_critical?: boolean
   finding_category: string
   finding_desc: string
   value_num?: number | string | null
@@ -480,7 +517,7 @@ export const reportsApi = {
       redactedFiles.forEach((rf) => formData.append('redacted_files', rf))
     }
     const params = new URLSearchParams({ source })
-    const res = await fetch(`${BASE_URL}/members/${memberId}/reports/upload?${params}`, {
+    const res = await apiFetch(`${BASE_URL}/members/${memberId}/reports/upload?${params}`, {
       method: 'POST',
       headers: authHeaders(),
       body: formData,
@@ -608,6 +645,7 @@ export interface RecommendResponse {
 }
 
 export interface SupplementPayload {
+  egfr?: number
   region?: string
   occupation?: string
   is_pregnant?: string
@@ -673,7 +711,7 @@ export const settingsApi = {
     request<Record<string, ProviderHealthResult>>('/settings/providers/health'),
 
   exportData: () =>
-    fetch(`${BASE_URL}/settings/export`).then(async (res) => {
+    apiFetch(`${BASE_URL}/settings/export`).then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return res.blob()
     }),

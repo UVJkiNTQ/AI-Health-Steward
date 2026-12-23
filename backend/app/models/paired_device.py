@@ -38,3 +38,5 @@ class PairedDevice(Base):
     )
     # Token lifetime in seconds (default 30 days)
     token_ttl: Mapped[int] = mapped_column(default=2592000, nullable=False)
+    previous_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    previous_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

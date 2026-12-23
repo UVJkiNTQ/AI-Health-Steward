@@ -78,7 +78,10 @@ def suggest_department(
 
     Returns (department, reason). Department is None if no match found.
     """
-    complaint_lower = chief_complaint.lower()
+    import re
+    complaint_lower = re.sub(r"血压正常|(?:没有|无|否认)(?:胸痛|呼吸困难|胸闷|头痛)", "", chief_complaint.lower())
+    if any(word in complaint_lower for word in ("骨折", "胸痛", "口角歪斜", "昏迷", "嘴歪", "说话不清", "喘不上气", "呼吸困难", "意识不清", "自杀", "自伤", "不想活")):
+        return "急诊科", "主诉可能涉及急症，请优先联系当地急救服务"
     diagnoses = diagnoses or []
 
     # 1. Check cross-rules first (highest priority)
@@ -116,6 +119,8 @@ DEPARTMENTS: list[str] = [
     "耳鼻喉科",
     "口腔科",
     "妇科",
+    "儿科",
+    "产科",
     "急诊科",
     "全科",
     "其他",
