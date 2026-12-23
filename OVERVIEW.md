@@ -1,7 +1,7 @@
 # 本地 AI 健康管家 - 项目总览
 
 > 本文档是项目的导航入口，说明文件架构、每份文件的作用、当前进度和下一步。
-> 最后更新：2026-10-14（V1.4 主动健康 Agent 完成）
+> 最后更新：2026-12-23（历次检验对比完成）
 
 ---
 
@@ -66,7 +66,8 @@ ai-native/
 │   │   │   └── feishu.py                    ← 飞书渠道配置表
 │   │   ├── schemas/
 │   │   │   ├── family.py                    ← 成员 Pydantic schema
-│   │   │   └── health.py                    ← 指标 Pydantic schema（自动计算异常/危急值）
+│   │   │   ├── health.py                    ← 指标 Pydantic schema（自动计算异常/危急值）
+│   │   │   └── lab_comparison.py            ← 历次检验对比的返回结构
 │   │   ├── api/
 │   │   │   ├── v1/router.py                 ← 路由汇总（挂载全局鉴权）
 │   │   │   └── routes/
@@ -74,6 +75,7 @@ ai-native/
 │   │   │       ├── metrics.py               ← 指标录入 API（按年龄分档参考范围）
 │   │   │       ├── chat.py                  ← AI 咨询（非流式 + SSE 流式 + 历史分页）
 │   │   │       ├── reports.py               ← 报告上传/确认/状态机
+│   │   │       ├── lab_comparison.py        ← 历次检验对比 API
 │   │   │       ├── feishu.py                ← 飞书渠道管理
 │   │   │       ├── checkup.py               ← 体检推荐（1+X+Y）
 │   │   │       ├── profile.py               ← 健康画像 CRUD
@@ -89,6 +91,7 @@ ai-native/
 │   │   │   ├── checkup_rules.py             ← 体检推荐规则引擎（确定性版）
 │   │   │   ├── extractor.py                 ← 指标抽取（多批次 Map-Reduce + 合并）
 │   │   │   ├── extraction_rules.py          ← 抽取后处理规则（去重/标准化）
+│   │   │   ├── lab_comparison.py            ← 历次检验对比规则（日期还原/名称与单位归一/变化计算）
 │   │   │   ├── image_utils.py               ← 图片预处理（方向校正/压缩）
 │   │   │   ├── file_storage.py              ← 用户报告文件存储服务（按成员/年/月）
 │   │   │   ├── task_service.py              ← 待办任务自动生成 + 管理（V1.1）
@@ -111,6 +114,7 @@ ai-native/
 │       ├── test_summary_scheduler.py        ← 小结调度器测试
 │       ├── test_extraction_rules.py         ← 抽取规则测试
 │       ├── test_image_utils.py              ← 图片预处理测试
+│       ├── test_lab_comparison.py           ← 历次检验对比测试
 │       └── test_family_schema.py            ← 成员 schema 测试
 │
 ├── frontend/                                ← React 前端
@@ -135,6 +139,7 @@ ai-native/
 │       │   ├── MemberSwitcher.tsx           ← 成员切换器
 │       │   ├── ChatBubble.tsx               ← 对话气泡（Markdown 渲染）
 │       │   ├── MetricViews.tsx              ← 指标趋势图组件
+│       │   ├── LabComparisonTable.tsx       ← 历次检验对比表
 │       │   ├── ReportConfirmModal.tsx       ← 报告确认面板
 │       │   └── CheckupSupplementModal.tsx   ← 体检信息补充问卷
 │       └── pages/
@@ -142,6 +147,7 @@ ai-native/
 │           ├── Dashboard.tsx                ← 画像看板（含危急值红色预警）
 │           ├── Chat.tsx                     ← AI 咨询（SSE 流式 + 图片解读）
 │           ├── Reports.tsx                  ← 报告管理（上传/确认/入档）
+│           ├── LabCompare.tsx               ← 历次检验对比（同类报告按日期并排）
 │           ├── CheckupRecommend.tsx         ← 体检推荐（1+X+Y）
 │           ├── Members.tsx                  ← 成员管理（✅ 完整实现）
 │           ├── MetricInput.tsx              ← 手动录入（✅ 完整实现）
@@ -190,14 +196,14 @@ ai-native/
 |------|---------|------|
 | `backend/app/core/` | ✅ 完成 | 配置 + 数据库 + 鉴权限流 + 参考范围/危急值 + 工具函数 |
 | `backend/app/models/` | ✅ 完成 | 健康画像 + 报告/向量/消息 + 量表/待办/小结/飞书（7 个模型文件） |
-| `backend/app/schemas/` | ✅ 完成 | 成员 + 指标 + 各类 schema |
-| `backend/app/api/routes/` | ✅ 完成 | 成员/指标/咨询/报告/飞书/体检/画像/设置/量表/待办/小结（12 个路由） |
+| `backend/app/schemas/` | ✅ 完成 | 成员 + 指标 + 检验对比 + 各类 schema |
+| `backend/app/api/routes/` | ✅ 完成 | 成员/指标/咨询/报告/检验对比/飞书/体检/画像/设置/量表/待办/小结等（16 个路由） |
 | `backend/app/providers/` | ✅ 完成 | 多模态/文字/本地/嵌入 provider 抽象 + 路由 |
-| `backend/app/services/` | ✅ 完成 | 咨询/记忆/体检/抽取/飞书/待办/小结/文件存储/图片处理（14 个服务文件） |
+| `backend/app/services/` | ✅ 完成 | 咨询/记忆/体检/抽取/检验对比/飞书/待办/小结/文件存储/图片处理等（17 个服务文件） |
 | `backend/app/services/tools/` | ✅ 完成 | 7 个健康工具（extract_and_save/query_*/assess_scale） |
-| `backend/tests/` | ✅ 120+ 项 | 健康检查/参考范围/安全/风险分级/对话历史/量表/待办/小结/抽取规则/图片处理/成员 schema |
-| `frontend/src/pages/` | ✅ 完成 | 首页/画像/咨询/报告/体检/成员/指标/设置/量表/量表结果/小结（11 个页面） |
-| `frontend/src/components/` | ✅ 完成 | Layout + Sidebar + MemberSwitcher + ChatBubble + MetricViews + ReportConfirmModal + CheckupSupplementModal |
+| `backend/tests/` | ✅ 410+ 项 | 健康检查/参考范围/安全/风险分级/对话历史/量表/待办/小结/抽取规则/图片处理/检验对比/成员 schema |
+| `frontend/src/pages/` | ✅ 完成 | 首页/画像/咨询/报告/检验对比/体检/成员/指标/设置/量表/量表结果/小结（12 个页面） |
+| `frontend/src/components/` | ✅ 完成 | Layout + Sidebar + MemberSwitcher + ChatBubble + MetricViews + LabComparisonTable + ReportConfirmModal + CheckupSupplementModal |
 
 ---
 
@@ -344,7 +350,15 @@ PRD 已通过两轮评审，达到可进入需求评审标准：
 - 巡检结果回收服务（patrol_engine.py + result_collector.py）
 - 前端主动消息展示（红色横幅 + 标识标签）
 
-### 7.4 V1.3 新功能方向探索（进行中 🔍）
+### 7.4 历次检验对比（已完成 ✅）
+
+- 同一类检验的历次报告按日期并排成表，行是检验项目，列是各次报告（入口：报告管理、健康指标的检验标签页）
+- 每格显示结果、偏高/偏低（按那次报告自己的参考范围），以及较上一次的差值和百分比
+- 只归一排版差异（如 `×10^9/L` 与 `10^9/L`），不合并叫法不同的项目，不换算单位
+- 日期以报告上写的为准，不受服务器和浏览器时区影响；同一天的多份报告各占一列
+- 规则和扩展方式见 [DEVELOPMENT.md](DEVELOPMENT.md) 的「调整历次检验对比的规则」
+
+### 7.5 V1.3 新功能方向探索（进行中 🔍）
 
 已完成 20 个方向的头脑风暴与行业调研，分为四组：
 
@@ -358,9 +372,9 @@ PRD 已通过两轮评审，达到可进入需求评审标准：
 
 > 详细调研与方向分析见本地 `openspec/changes/ai-health-steward/V1.3-DIRECTIONS.md`（未纳入 git，仅本地参考）
 
-### 7.5 原有建议后续方向（V1.5+）
+### 7.6 原有建议后续方向（V1.5+）
 
-- **数据趋势可视化深化**：多指标同图对比、历史报告对比、趋势预警线
+- **数据趋势可视化深化**：多指标同图对比、趋势预警线
 - **用药管理页**：独立用药管理界面（目前只有数据表无前端页面）
 - **成员画像详情页**：整合诊断/用药/过敏/家族史/生活方式的完整画像展示
 - **自定义预警规则**：用户可配置指标阈值与提醒规则（目前硬编码在 reference_ranges.py）

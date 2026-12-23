@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from 'react'
+import { Link } from 'react-router-dom'
 import ReportConfirmModal from '@/components/ReportConfirmModal'
 import { ExamTimeline, LabTabContent, SOURCE_LABELS } from '@/components/MetricViews'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -389,7 +390,20 @@ export default function MetricInput() {
       {/* Content */}
       <div className="flex-1 overflow-y-auto bg-bg-secondary p-3 sm:p-6">
         {/* Lab tab: per-test charts */}
-        {'type' in tab && tab.type === 'lab' && <LabTabContent allRecords={allRecords} tabLabel={tab.label} />}
+        {'type' in tab && tab.type === 'lab' && (
+          <>
+            <div className="mb-3 flex justify-end">
+              <Link
+                to={`/reports/compare?type=${encodeURIComponent(tab.label)}`}
+                className="flex items-center gap-1.5 rounded-field border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-600 transition hover:border-primary hover:text-primary"
+              >
+                <span className="material-symbols-rounded text-lg">compare_arrows</span>
+                历次对比
+              </Link>
+            </div>
+            <LabTabContent allRecords={allRecords} tabLabel={tab.label} />
+          </>
+        )}
 
         {/* Summary cards (skip for exam/lab tabs) */}
         {'type' in tab && (tab.type === 'exam' || tab.type === 'lab') ? null : (

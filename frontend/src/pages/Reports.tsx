@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { BASE_URL, reportsApi, type ReportRecord } from '@/lib/api'
 import { useMemberStore } from '@/stores/memberStore'
@@ -127,16 +128,26 @@ export default function Reports() {
             </span>
           )}
         </div>
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          disabled={uploadMutation.isPending}
-          className="flex items-center gap-1.5 rounded-field bg-primary px-3 py-2 text-sm text-white transition hover:bg-primary-hover disabled:opacity-50"
-        >
-          <span className={`material-symbols-rounded text-lg ${uploadMutation.isPending ? 'animate-spin' : ''}`}>
-            {uploadMutation.isPending ? 'progress_activity' : 'upload'}
-          </span>
-          {uploadMutation.isPending ? '解析中...' : '上传报告'}
-        </button>
+        <div className="flex shrink-0 gap-2">
+          <Link
+            to="/reports/compare"
+            className="flex items-center gap-1.5 rounded-field border border-slate-200 px-2 py-2 text-sm text-slate-600 transition hover:border-primary hover:text-primary sm:px-3"
+          >
+            {/* 窄屏省掉图标，给标题留位置。图标字体的样式后加载，不加 ! 会被它盖过 */}
+            <span className="material-symbols-rounded text-lg max-sm:!hidden">compare_arrows</span>
+            历次对比
+          </Link>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploadMutation.isPending}
+            className="flex items-center gap-1.5 rounded-field bg-primary px-3 py-2 text-sm text-white transition hover:bg-primary-hover disabled:opacity-50"
+          >
+            <span className={`material-symbols-rounded text-lg ${uploadMutation.isPending ? 'animate-spin' : ''}`}>
+              {uploadMutation.isPending ? 'progress_activity' : 'upload'}
+            </span>
+            {uploadMutation.isPending ? '解析中...' : '上传报告'}
+          </button>
+        </div>
         <input
           ref={fileInputRef}
           type="file"
