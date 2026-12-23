@@ -10,6 +10,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,8 +18,26 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from app.api.routes import reports as reports_routes
 from app.api.routes import settings as settings_routes
 from app.api.routes.settings import _health_tables, _purge_user_files
+from app.core.config import get_settings
+
+
+# --------------------------------------------------------------------------
+# Test isolation
+# --------------------------------------------------------------------------
+
+def test_suite_only_sees_temporary_folders():
+    """Guards conftest.py: no test may run against the user's real reports."""
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    configured = get_settings()
+    for folder in (
+        configured.USERDATA_DIR,
+        configured.UPLOAD_DIR,
+        reports_routes.UPLOAD_DIR,
+    ):
+        assert Path(folder).resolve().is_relative_to(temp_root), folder
 
 
 # --------------------------------------------------------------------------
@@ -72,7 +91,16 @@ def test_wipe_requires_exact_confirmation(confirm):
     assert not db.execute.called
 
 
-def test_wipe_accepts_exact_confirmation():
+def test_wipe_accepts_exact_confirmation(tmp_path, monkeypatch):
+    """A confirmed wipe really deletes files, so it gets its own folders."""
+    userdata = tmp_path / "userdata"
+    userdata.mkdir()
+    (userdata / "报告.png").write_bytes(b"x")
+    monkeypatch.setattr(
+        settings_routes,
+        "get_settings",
+        lambda: _fake_settings(userdata, tmp_path / "uploads"),
+    )
     db = AsyncMock()
     db.execute.return_value = SimpleNamespace(rowcount=0)
     result = asyncio.run(
@@ -80,6 +108,8 @@ def test_wipe_accepts_exact_confirmation():
     )
     assert result["deleted"] is True
     assert "tables" in result
+    assert result["files_removed"] == 1
+    assert list(userdata.iterdir()) == []
     assert db.execute.called
 
 
@@ -109,7 +139,17 @@ def test_purge_removes_files_and_directories(tmp_path, monkeypatch):
     assert list(uploads.iterdir()) == []
 
 
-def test_purge_refuses_filesystem_root(tmp_path, monkeypatch):
+@pytest.fixture
+def no_real_deletes(monkeypatch):
+    """Fail instead of deleting, so a broken guard cannot wipe "/" or $HOME."""
+    def refuse(path, *args, **kwargs):
+        raise AssertionError(f"would have deleted {path}")
+
+    monkeypatch.setattr("shutil.rmtree", refuse)
+    monkeypatch.setattr(Path, "unlink", refuse)
+
+
+def test_purge_refuses_filesystem_root(tmp_path, monkeypatch, no_real_deletes):
     """A misconfigured USERDATA_DIR must not become a destructive wipe."""
     monkeypatch.setattr(
         settings_routes,
@@ -120,7 +160,7 @@ def test_purge_refuses_filesystem_root(tmp_path, monkeypatch):
     assert _purge_user_files() == 0
 
 
-def test_purge_refuses_home_directory(tmp_path, monkeypatch):
+def test_purge_refuses_home_directory(tmp_path, monkeypatch, no_real_deletes):
     monkeypatch.setattr(
         settings_routes,
         "get_settings",
