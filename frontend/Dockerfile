@@ -12,8 +12,11 @@ RUN npm run build
 # Stage 2: serve static SPA & reverse-proxy /api to backend via Nginx
 FROM nginxinc/nginx-unprivileged:stable-alpine
 
+USER root
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
+RUN chmod 644 /etc/nginx/conf.d/default.conf && chmod -R a+rX /usr/share/nginx/html
+USER 101
 
 EXPOSE 5173
 

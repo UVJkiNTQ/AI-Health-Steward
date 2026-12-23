@@ -39,7 +39,8 @@ RUN pip install --upgrade pip && pip install -r requirements.txt -i https://mirr
 
 COPY . .
 RUN useradd --uid 1000 --create-home steward && mkdir -p /app/uploads /app/userdata \
-    && chown steward:steward /app /app/uploads /app/userdata
+    && chown -R steward:steward /app \
+    && chmod -R a+rX /app/app /app/alembic /app/alembic.ini
 USER steward
 
 EXPOSE 8000
