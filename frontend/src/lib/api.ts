@@ -515,6 +515,76 @@ export const reportsApi = {
     request<ReportRecord>(`/members/${memberId}/reports/${reportId}/cancel`, { method: 'POST' }),
 }
 
+// ---- Lab Report Comparison (历次检验对比) ----
+
+export interface LabReportType {
+  report_name: string
+  aliases: string[]
+  report_count: number
+}
+
+export interface LabReportColumn {
+  key: string
+  /** 报告上写的日期 YYYY-MM-DD，原样显示；经 new Date() 转换会因时区差一天。null = 未识别到 */
+  report_date: string | null
+  /** 同一天有多份报告时的序号 */
+  same_day_no: number | null
+  archived_at: string
+  item_count: number
+  selected: boolean
+}
+
+export interface LabResult {
+  /** 数值结果；文字结果时为 null，内容在 text */
+  value: number | null
+  text: string | null
+  unit: string | null
+  reference_lower: number | null
+  reference_upper: number | null
+  flag: 'high' | 'low' | 'abnormal' | null
+}
+
+export interface LabChange {
+  baseline_key: string
+  delta: number | null
+  percent: number | null
+  /** 没有计算变化的原因 */
+  reason: 'qualitative' | 'multiple' | 'unit_mismatch' | 'unit_missing' | null
+}
+
+export interface LabCell {
+  results: LabResult[]
+  change: LabChange | null
+}
+
+export interface LabRow {
+  name: string
+  aliases: string[]
+  unit: string | null
+  unit_consistent: boolean
+  /** 以 LabReportColumn.key 为键，没有键表示那次没做 */
+  cells: Record<string, LabCell>
+}
+
+export interface LabComparison {
+  report_name: string
+  aliases: string[]
+  reports: LabReportColumn[]
+  rows: LabRow[]
+}
+
+export const labComparisonApi = {
+  types: (memberId: number) =>
+    request<LabReportType[]>(`/members/${memberId}/lab-comparison/types`),
+
+  /** reportKeys 为 null 时对比全部报告 */
+  get: (memberId: number, reportName: string, reportKeys: string[] | null) => {
+    const params = new URLSearchParams({ report_name: reportName })
+    reportKeys?.forEach((key) => params.append('report_keys', key))
+    return request<LabComparison>(`/members/${memberId}/lab-comparison?${params}`)
+  },
+}
+
 // ---- Checkup Recommendation ----
 
 export interface Completeness {

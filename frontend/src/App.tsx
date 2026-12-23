@@ -4,6 +4,7 @@ import Home from './pages/Home'
 import Dashboard from './pages/Dashboard'
 import Chat from './pages/Chat'
 import Reports from './pages/Reports'
+import LabCompare from './pages/LabCompare'
 import Members from './pages/Members'
 import MetricInput from './pages/MetricInput'
 import Settings from './pages/Settings'
@@ -21,6 +22,7 @@ export default function App() {
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/chat" element={<Chat />} />
         <Route path="/reports" element={<Reports />} />
+        <Route path="/reports/compare" element={<LabCompare />} />
         <Route path="/members" element={<Members />} />
         <Route path="/metric-input" element={<MetricInput />} />
         <Route path="/settings" element={<Settings />} />

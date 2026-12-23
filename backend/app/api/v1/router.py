@@ -9,6 +9,7 @@ from app.api.routes import members, metrics, providers
 from app.api.routes import chat
 from app.api.routes import profile
 from app.api.routes import reports
+from app.api.routes import lab_comparison
 from app.api.routes import checkup
 from app.api.routes import settings
 from app.api.routes import feishu
@@ -30,6 +31,7 @@ api_router.include_router(providers.router)
 api_router.include_router(chat.router)
 api_router.include_router(profile.router)
 api_router.include_router(reports.router)
+api_router.include_router(lab_comparison.router)
 api_router.include_router(checkup.router)
 api_router.include_router(feishu.router)
 api_router.include_router(tasks.router)
