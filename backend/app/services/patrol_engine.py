@@ -165,16 +165,20 @@ async def _build_member_snapshot(db: AsyncSession, member_id: int) -> str:
         for m in med_rows:
             lines.append(f"  {m.drug_name} {m.dosage or ''} {m.frequency or ''}")
 
-    # Open tasks
-    task_rows = (
+    # Open tasks (sort by clinical priority weight, not alphabetical text)
+    _priority_rank = {"critical": 0, "high": 1, "normal": 2, "low": 3}
+    all_open_tasks = (
         await db.execute(
             select(HealthTask).where(
                 HealthTask.member_id == member_id,
                 HealthTask.status == "open",
-            ).order_by(HealthTask.priority.desc(), HealthTask.due_date.asc())
-            .limit(20)
+            )
         )
     ).scalars().all()
+    task_rows = sorted(
+        all_open_tasks,
+        key=lambda t: (_priority_rank.get(t.priority, 9), t.due_date or date.max),
+    )[:20]
     if task_rows:
         lines.append("\n--- 待办任务 ---")
         for t in task_rows:
@@ -352,10 +356,10 @@ async def patrol_member(
         logger.info("Patrol message rate-limited for member %s (priority=%s)", member_id, priority)
         return {"should_push": False, "reason": "rate_limited", "member_id": member_id}
 
-    # Save proactive message to DB
+    # Always generate patrol_id before optional message_text so task updates never hit UnboundLocalError.
+    patrol_id = f"patrol_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{member_id}"
     message_text = result.get("message", "")
     if message_text:
-        patrol_id = f"patrol_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{member_id}"
         metadata = {
             "patrol_id": patrol_id,
             "trigger": trigger,
@@ -380,15 +384,22 @@ async def patrol_member(
         action = tu.get("action")
         if action == "create":
             from app.services.task_service import _add_task
+            parsed_due = None
+            raw_due = tu.get("due_date")
+            if raw_due:
+                try:
+                    parsed_due = date.fromisoformat(str(raw_due)[:10])
+                except (ValueError, TypeError):
+                    parsed_due = None
             await _add_task(
                 db=db,
                 member_id=member_id,
                 task_type=tu.get("task_type", "custom"),
-                title=tu.get("title", ""),
+                title=str(tu.get("title", ""))[:128],
                 description=tu.get("description"),
-                due_date=date.fromisoformat(tu["due_date"]) if tu.get("due_date") else None,
+                due_date=parsed_due,
                 priority=priority if priority in ("critical", "high") else "normal",
-                source_ref=f"patrol:{patrol_id}",
+                source_ref=f"patrol:{patrol_id}"[:64],
                 auto_generated=True,
             )
 
@@ -427,6 +438,7 @@ async def run_scheduled_patrol(db_factory: async_sessionmaker) -> int:
                     logger.info("Patrol push for member %s: %s", member_id, result.get("message", "")[:80])
             except Exception:  # noqa: BLE001
                 logger.exception("Patrol failed for member %s", member_id)
+                await db.rollback()
 
     return pushes
 

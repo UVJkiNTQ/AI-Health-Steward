@@ -393,10 +393,10 @@ function MiniTrendChart({ trend }: { trend: MetricTrend }) {
           <ComposedChart data={data}>
             <XAxis dataKey="date" hide />
             <YAxis hide domain={['auto', 'auto']} />
-            {trend.reference_upper && (
+            {trend.reference_upper != null && (
               <ReferenceLine y={trend.reference_upper} stroke="#94A3B8" strokeDasharray="3 3" strokeOpacity={0.4} />
             )}
-            {trend.reference_lower && (
+            {trend.reference_lower != null && (
               <ReferenceLine y={trend.reference_lower} stroke="#94A3B8" strokeDasharray="3 3" strokeOpacity={0.3} />
             )}
             <Line type="monotone" dataKey="value" stroke={trendColor} strokeWidth={2} dot={{ r: 2 }} />
@@ -407,7 +407,7 @@ function MiniTrendChart({ trend }: { trend: MetricTrend }) {
           仅1条记录，无趋势图
         </div>
       )}
-      {trend.reference_upper && (
+      {trend.reference_upper != null && (
         <p className="mt-1 text-xs text-slate-400">
           参考范围: {trend.reference_lower ?? '—'} ~ {trend.reference_upper} {trend.unit}
         </p>

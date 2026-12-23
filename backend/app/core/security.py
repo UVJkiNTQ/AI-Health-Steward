@@ -11,17 +11,32 @@ Design (P0-3 + pairing):
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
 import time
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from typing import Callable
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.core.config import settings
+from app.core.config import get_settings, settings
 
 _bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def is_private_or_loopback_host(host: str) -> bool:
+    """Return True only for loopback or RFC1918/ULA private network hosts."""
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private
+    except ValueError:
+        return False
 
 # Cache of valid pairing token hashes (populated lazily from DB)
 # token_hash → {device_id, role, member_id}
@@ -41,19 +56,35 @@ async def _refresh_pairing_cache() -> None:
         from app.models.paired_device import PairedDevice
         from sqlalchemy import select
 
+        now_dt = datetime.now(timezone.utc)
         async with async_session_factory() as db:
             result = await db.execute(
-                select(PairedDevice.token_hash, PairedDevice.id, PairedDevice.role, PairedDevice.member_id)
-                .where(PairedDevice.is_revoked.is_(False))
+                select(
+                    PairedDevice.token_hash,
+                    PairedDevice.id,
+                    PairedDevice.role,
+                    PairedDevice.member_id,
+                    PairedDevice.token_issued_at,
+                    PairedDevice.token_ttl,
+                ).where(PairedDevice.is_revoked.is_(False))
             )
-            _pairing_cache = {
-                row[0]: {"device_id": row[1], "role": row[2], "member_id": row[3]}
-                for row in result
-            }
+            fresh: dict[str, dict] = {}
+            for token_hash, dev_id, role, member_id, issued_at, ttl in result:
+                if issued_at is not None and ttl is not None:
+                    issued_utc = (
+                        issued_at.replace(tzinfo=timezone.utc)
+                        if issued_at.tzinfo is None
+                        else issued_at
+                    )
+                    if (now_dt - issued_utc).total_seconds() >= ttl:
+                        continue
+                fresh[token_hash] = {"device_id": dev_id, "role": role, "member_id": member_id}
+            _pairing_cache = fresh
             _pairing_cache_time = now
     except Exception:
-        # DB not available — fail open (local mode)
-        pass
+        # Clear stale entries rather than honoring revoked/expired cached tokens on DB failure.
+        _pairing_cache = {}
+        _pairing_cache_time = 0
 
 
 async def require_auth(
@@ -71,20 +102,14 @@ async def require_auth(
 
     Returns a dict with optional device info for permission scoping.
     """
-    token = settings.AUTH_TOKEN
+    token = get_settings().AUTH_TOKEN
 
     # Local open mode: no auth required
     if not token:
         # Check if request comes through Cloudflare Tunnel (public access)
         is_tunnel = bool(request.headers.get("CF-Connecting-IP"))
         client_host = request.client.host if request and request.client else ""
-        is_local = (
-            client_host.startswith("127.") or client_host.startswith("::1")
-            or client_host == "localhost"
-            or client_host.startswith("172.")  # Docker bridge
-            or client_host.startswith("10.")   # Tailscale / VPN
-            or client_host.startswith("192.168.")  # LAN / Docker gateway
-        )
+        is_local = is_private_or_loopback_host(client_host)
         # Local direct access (not through tunnel) → no auth required
         if is_local and not is_tunnel:
             return None
@@ -138,10 +163,16 @@ async def require_admin(
     Paired devices and public tunnel requests are blocked — prevents a
     compromised or lost phone from reading API keys or wiping the database.
     """
-    # If AUTH_TOKEN is set, allow it from anywhere
-    token = settings.AUTH_TOKEN
-    if token and credentials and secrets.compare_digest(credentials.credentials, token):
-        return
+    # If AUTH_TOKEN is set, require it unconditionally.
+    token = get_settings().AUTH_TOKEN
+    if token:
+        if credentials and secrets.compare_digest(credentials.credentials, token):
+            return
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="未授权：需要管理员访问令牌",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     # Block all requests coming through Cloudflare Tunnel (has CF-Connecting-IP header)
     if request.headers.get("CF-Connecting-IP"):
@@ -150,17 +181,9 @@ async def require_admin(
             detail="此操作仅限本机访问，不可通过公网隧道",
         )
 
-    # Only allow direct localhost access (Docker bridge/gateway or loopback)
-    # Note: X-Forwarded-For is NOT checked because Vite dev proxy and Nginx
-    # reverse proxy legitimately add it for internal routing.
+    # Only allow direct local/LAN access when AUTH_TOKEN is unset.
     client_host = request.client.host if request and request.client else ""
-    is_local = (
-        client_host.startswith("127.") or client_host.startswith("::1")
-        or client_host == "localhost"
-        or client_host.startswith("172.")  # Docker bridge
-        or client_host.startswith("192.168.")  # Docker gateway / LAN
-    )
-    if is_local:
+    if is_private_or_loopback_host(client_host):
         return
 
     raise HTTPException(
@@ -277,9 +300,14 @@ def rate_limited(
     limiter = _get_limiter(name, max_requests, window_seconds)
 
     async def dependency(request: Request) -> None:
-        # Extract member_id from path like /members/{id}/chat
-        member_id = _extract_member_id(request.url.path)
-        key = f"member:{member_id}" if member_id is not None else f"host:{request.client.host}"
+        # Prefer explicit FastAPI path param when present; fall back to path scan.
+        raw_mid = request.path_params.get("member_id")
+        if raw_mid is not None and str(raw_mid).isdigit():
+            member_id: int | None = int(raw_mid)
+        else:
+            member_id = _extract_member_id(request.url.path)
+        client_host = request.client.host if request.client else "unknown"
+        key = f"member:{member_id}" if member_id is not None else f"host:{client_host}"
         ok = await limiter.acquire(key)
         if not ok:
             raise HTTPException(

@@ -69,7 +69,7 @@ def generate_candidates(profile: dict[str, Any]) -> dict[str, Any]:
 
     # --- Lifestyle-based ---
     sm = lifestyle.get("smoking", {})
-    if sm.get("status") in ("吸烟中", "正在吸烟") or "smoking" in str(lifestyle):
+    if sm.get("status") in ("吸烟中", "正在吸烟", "吸烟"):
         add("必查", "lung_func", "吸烟伤肺筛查", "risk")
     dr = lifestyle.get("drinking", {})
     if dr.get("status") in ("饮酒中", "经常饮酒", "正在饮酒"):
@@ -136,7 +136,9 @@ def generate_candidates(profile: dict[str, Any]) -> dict[str, Any]:
             del added["brain_mri"]
 
     # --- Recent exam dedup (3mo labs, 6mo imaging) ---
-    now = datetime.now()
+    from datetime import timezone
+
+    now = datetime.now(timezone.utc)
     three_mo = now - timedelta(days=90)
     six_mo = now - timedelta(days=180)
     deduped: list[str] = []
@@ -146,6 +148,8 @@ def generate_candidates(profile: dict[str, Any]) -> dict[str, Any]:
         is_abn = exam.get("is_abnormal", False)
         try:
             dt = datetime.fromisoformat(measured) if measured else now
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
         except (ValueError, TypeError):
             continue
         if is_abn:

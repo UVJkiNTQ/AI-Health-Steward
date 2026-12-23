@@ -124,13 +124,16 @@ export default function CheckupRecommend() {
 
   if (error && !content) {
     return (
-      <div className="flex h-full items-center justify-center">
-        <div className="max-w-md text-center">
-          <span className="material-symbols-rounded text-5xl text-red-300">error</span>
-          <p className="mt-3 text-sm text-slate-600">{error}</p>
-          <button onClick={() => setShowModal(true)} className="mt-4 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover">{'\u91cd\u8bd5'}</button>
+      <>
+        <div className="flex h-full items-center justify-center p-4">
+          <div className="max-w-md text-center">
+            <span className="material-symbols-rounded text-5xl text-red-300">error</span>
+            <p className="mt-3 text-sm text-slate-600">{error}</p>
+            <button onClick={() => setShowModal(true)} className="mt-4 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover">{'\u91cd\u8bd5'}</button>
+          </div>
         </div>
-      </div>
+        {showModal && <CheckupSupplementModal onSubmit={handleGenerate} onClose={() => setShowModal(false)} />}
+      </>
     )
   }
 
@@ -157,9 +160,26 @@ export default function CheckupRecommend() {
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto px-6 py-4">
-          <div className="prose prose-sm max-w-none prose-headings:my-2 prose-p:my-1.5 prose-li:my-0.5 prose-table:text-xs prose-th:px-2 prose-th:py-1 prose-td:px-2 prose-td:py-1 prose-th:bg-slate-50">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{stripCodeFence(content || '')}</ReactMarkdown>
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+          {error && (
+            <div className="mb-3 rounded-field border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">
+              {error}
+            </div>
+          )}
+          <div className="prose prose-sm max-w-none overflow-x-auto prose-headings:my-2 prose-p:my-1.5 prose-li:my-0.5 prose-table:text-xs prose-th:px-2 prose-th:py-1 prose-td:px-2 prose-td:py-1 prose-th:bg-slate-50">
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                img: () => null,
+                a: ({ href, children }) => (
+                  <a href={href} target="_blank" rel="noopener noreferrer">
+                    {children}
+                  </a>
+                ),
+              }}
+            >
+              {stripCodeFence(content || '')}
+            </ReactMarkdown>
           </div>
           <div className="mt-6 border-t border-slate-100 pt-3 text-xs text-slate-400">{'\u672c\u65b9\u6848\u7531 AI \u57fa\u4e8e\u5065\u5eb7\u753b\u50cf\u751f\u6210\uff0c\u4ec5\u4f9b\u53c2\u8003\uff0c\u4e0d\u66ff\u4ee3\u533b\u751f\u5efa\u8bae'}</div>
         </div>

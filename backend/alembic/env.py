@@ -13,10 +13,18 @@ from app.core.config import settings
 from app.core.database import Base
 
 # Import every model so its table is registered on Base.metadata
-from app.models import family, health  # noqa: F401
+from app.models import (  # noqa: F401
+    assessments,
+    family,
+    feishu,
+    health,
+    paired_device,
+    summaries,
+    tasks,
+)
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

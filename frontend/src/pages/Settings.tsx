@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { settingsApi, feishuApi, membersApi, type ProviderConfig, type ProviderUpdatePayload, type FeishuChannel } from '@/lib/api'
 import { useChatStore } from '@/stores/chatStore'
+import { useMemberStore } from '@/stores/memberStore'
 
 interface EditState {
   multimodal_api_base: string
@@ -87,9 +88,10 @@ export default function Settings() {
     onSuccess: (data) => {
       setWipeResult(data.message)
       setShowWipeConfirm(false)
-      // Clear all cached queries and chat store
+      // Clear all cached queries, chat store, and member store
       queryClient.invalidateQueries()
       useChatStore.getState().clearAll?.()
+      useMemberStore.getState().setMembers([])
     },
   })
 
@@ -727,9 +729,17 @@ function PairingSection() {
   const [devices, setDevices] = useState<PairedDeviceInfo[]>([])
   const [loadingDevices, setLoadingDevices] = useState(false)
   const [serverUrl, setServerUrl] = useState<string>('')
-  const [setupMethod, setSetupMethod] = useState<string>('')
-  const [domainInput, setDomainInput] = useState<string>('')
-  const [tailscaleIp, setTailscaleIp] = useState<string>('')
+  const loadSavedPairingCfg = () => {
+    try {
+      const saved = localStorage.getItem('pairing_setup_config')
+      return saved ? JSON.parse(saved) : {}
+    } catch {
+      return {}
+    }
+  }
+  const [setupMethod, setSetupMethod] = useState<string>(() => loadSavedPairingCfg().setupMethod || '')
+  const [domainInput, setDomainInput] = useState<string>(() => loadSavedPairingCfg().domainInput || '')
+  const [tailscaleIp, setTailscaleIp] = useState<string>(() => loadSavedPairingCfg().tailscaleIp || '')
 
   // Detect server URL from the browser's current location
   useEffect(() => {
@@ -739,22 +749,13 @@ function PairingSection() {
     }
   }, [])
 
-  // Persist setup config to localStorage so it survives page refresh
-  useEffect(() => {
-    const saved = localStorage.getItem('pairing_setup_config')
-    if (saved) {
-      try {
-        const cfg = JSON.parse(saved)
-        setSetupMethod(cfg.setupMethod || '')
-        setDomainInput(cfg.domainInput || '')
-        setTailscaleIp(cfg.tailscaleIp || '')
-      } catch {}
-    }
-  }, [])
-
   // Save config whenever it changes
   useEffect(() => {
-    localStorage.setItem('pairing_setup_config', JSON.stringify({ setupMethod, domainInput, tailscaleIp }))
+    try {
+      localStorage.setItem('pairing_setup_config', JSON.stringify({ setupMethod, domainInput, tailscaleIp }))
+    } catch {
+      // ignore storage errors in private browsing
+    }
   }, [setupMethod, domainInput, tailscaleIp])
 
   const generateCode = async () => {

@@ -114,9 +114,12 @@ class _FakeDB:
 class _CapturingMultimodalProvider:
     def __init__(self):
         self.sent_image_urls: list[str] = []
+        self.sent_system_prompts: list[str] = []
 
     async def chat(self, messages, temperature=0.1, max_tokens=4096):
         for msg in messages:
+            if msg.role == "system" and isinstance(msg.content, str):
+                self.sent_system_prompts.append(msg.content)
             if isinstance(msg.content, list):
                 for part in msg.content:
                     if part.get("type") == "image_url":
@@ -199,15 +202,18 @@ async def test_upload_and_retry_only_send_redacted_images(tmp_path: Path, monkey
     # Original file saved untouched on disk.
     orig_saved = upload_dir / f"{resp.id}.png"
     assert orig_saved.read_bytes() == orig_png
+    assert db.record.is_redacted is True
 
-    # Only redacted (black) image was sent to the LLM.
+    # Only redacted (black) image was sent to the LLM, and family member names were NOT leaked.
     assert len(mm.sent_image_urls) == 1
+    assert all("测试用户" not in p for p in mm.sent_system_prompts)
     r, g, b = _avg_rgb_from_data_url(mm.sent_image_urls[0])
     assert max(r, g, b) < 20
 
     # Retry must also send ONLY the saved redacted image, never the red original.
     db.record.status = "rejected"
     mm.sent_image_urls.clear()
+    mm.sent_system_prompts.clear()
     await reports_route.retry_extraction(
         member_id=1,
         report_id=resp.id,
@@ -215,12 +221,25 @@ async def test_upload_and_retry_only_send_redacted_images(tmp_path: Path, monkey
         db=db,
     )
     assert len(mm.sent_image_urls) == 1
+    assert all("测试用户" not in p for p in mm.sent_system_prompts)
     r2, g2, b2 = _avg_rgb_from_data_url(mm.sent_image_urls[0])
     assert max(r2, g2, b2) < 20
 
-    # Deleting report cleans up redacted files.
-    assert file_storage.get_redacted_dir(resp.id).exists()
+    # If redacted files vanish on a redacted report, retry MUST refuse instead of leaking original.
+    file_storage.delete_redacted_pages(resp.id)
+    db.record.status = "rejected"
+    with pytest.raises(HTTPException) as exc:
+        await reports_route.retry_extraction(
+            member_id=1,
+            report_id=resp.id,
+            model_router=router,
+            db=db,
+        )
+    assert exc.value.status_code == 409
+
+    # Deleting report cleans up both original and redacted files.
     await reports_route.delete_report(member_id=1, report_id=resp.id, db=db)
+    assert not orig_saved.exists()
     assert not file_storage.get_redacted_dir(resp.id).exists()
 
 
@@ -232,6 +251,9 @@ async def test_consultation_create_report_only_sends_redacted_pages(tmp_path: Pa
     userdata_dir.mkdir()
     monkeypatch.setattr(file_storage.settings, "UPLOAD_DIR", str(upload_dir))
     monkeypatch.setattr(file_storage.settings, "USERDATA_DIR", str(userdata_dir))
+    monkeypatch.setattr(reports_route, "UPLOAD_DIR", upload_dir)
+    monkeypatch.setattr(reports_route.settings, "UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setattr(reports_route.settings, "USERDATA_DIR", str(userdata_dir))
 
     orig_png = _make_png_bytes((240, 0, 0))
     redacted_png = _make_png_bytes((0, 10, 20))
@@ -247,11 +269,61 @@ async def test_consultation_create_report_only_sends_redacted_pages(tmp_path: Pa
         redacted_pages=[(redacted_png, "image/png")],
     )
 
-    # Original preserved in USERDATA_DIR.
-    orig_saved = userdata_dir / f"{result['id']}.png"
+    # Original preserved in UPLOAD_DIR and resolvable by reports._resolve_file_path.
+    orig_saved = upload_dir / f"{result['id']}.png"
     assert orig_saved.read_bytes() == orig_png
+    assert reports_route._resolve_file_path(db.record) == orig_saved.resolve()
 
-    # LLM only received the dark redacted image.
+    # LLM only received the dark redacted image and no real member names.
     assert len(mm.sent_image_urls) == 1
+    assert all("测试用户" not in p for p in mm.sent_system_prompts)
     r, g, b = _avg_rgb_from_data_url(mm.sent_image_urls[0])
     assert r < 25 and g < 35 and b < 45
+
+
+def test_review_regressions(tmp_path: Path):
+    from app.api.routes import pairing as pairing_route
+    from app.api.routes import settings as settings_route
+    from app.services.checkup_rules import generate_candidates
+    from app.services.extraction_rules import normalize_extraction
+    from app.services.image_utils import merge_extractions
+
+    # 1. pairing._invalidate_pairing_cache is actually imported (not trapped in docstring)
+    assert callable(pairing_route._invalidate_pairing_cache)
+
+    # 2. paired_devices excluded from health export/wipe tables
+    assert "paired_devices" in settings_route._CONFIG_ONLY_TABLES
+
+    # 3. _update_env_file rejects newline injection & non-http base URLs
+    env_file = tmp_path / ".env"
+    env_file.write_text("TEXT_API_KEY=\n", encoding="utf-8")
+    with pytest.raises(HTTPException) as exc:
+        settings_route._update_env_file(str(env_file), {"TEXT_API_KEY": "ok\nAUTH_TOKEN="})
+    assert exc.value.status_code == 400
+    with pytest.raises(HTTPException) as exc2:
+        settings_route._update_env_file(str(env_file), {"TEXT_API_BASE": "file:///etc/passwd"})
+    assert exc2.value.status_code == 400
+
+    # 4. checkup_rules handles timezone-aware recent_exams and does not misflag non-smokers
+    res = generate_candidates({
+        "基本信息": {"age": 35, "sex": "男"},
+        "生活方式": {"smoking": {"status": "从不吸烟"}},
+        "既往史与现病史": {"medical_history": []},
+        "家族史": {"family_history": []},
+        "近期检查记录": {"recent_exams": [{"name": "血常规", "measured_at": "2026-12-01T08:00:00+00:00", "is_abnormal": False}]},
+        "特殊状态": {},
+    })
+    assert "lung_func" not in res["candidates"]
+    assert "血常规" in res["recent_exams_deduped"]
+
+    # 5. extraction_rules normalizes metric aliases
+    norm = normalize_extraction({"metrics": [{"metric_name": "postprandial_glucose_2h", "value": 7.1}]})
+    assert norm["metrics"][0]["metric_name"] == "postmeal_glucose"
+
+    # 6. merge_extractions preserves same test_name from different lab panels
+    merged = merge_extractions([
+        {"lab_tests": [{"report_name": "血常规", "test_name": "白细胞", "value": 6.2}]},
+        {"lab_tests": [{"report_name": "尿常规", "test_name": "白细胞", "value": 0.0}]},
+    ])
+    assert len(merged["lab_tests"]) == 2
+

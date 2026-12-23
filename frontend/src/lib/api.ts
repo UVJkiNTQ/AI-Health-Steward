@@ -17,15 +17,34 @@ export class ApiError extends Error {
   }
 }
 
+function authHeaders(extra?: HeadersInit): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (extra) {
+    new Headers(extra).forEach((v, k) => {
+      headers[k] = v
+    })
+  }
+  try {
+    const token = localStorage.getItem('auth_token')
+    if (token && !headers['authorization'] && !headers['Authorization']) {
+      headers['Authorization'] = `Bearer ${token}`
+    }
+  } catch {
+    // ignore storage access errors in private browsing
+  }
+  return headers
+}
+
 // Generic fetch wrapper with JSON handling and error normalization
 async function request<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
   const url = `${BASE_URL}${path}`
+  const { headers: optHeaders, ...rest } = options
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...options.headers },
-    ...options,
+    ...rest,
+    headers: { 'Content-Type': 'application/json', ...authHeaders(optHeaders) },
   })
 
   if (!res.ok) {
@@ -73,7 +92,7 @@ export const metricsApi = {
     request<MetricRecord[]>(`/members/${memberId}/metrics`),
 
   getByName: (memberId: string, metricName: string) =>
-    request<MetricRecord[]>(`/members/${memberId}/metrics/${metricName}`),
+    request<MetricRecord[]>(`/members/${memberId}/metrics/${encodeURIComponent(metricName)}`),
 
   create: (memberId: string, data: MetricRecordInput) =>
     request<MetricRecord>(`/members/${memberId}/metrics`, {
@@ -140,6 +159,7 @@ export const chatApi = {
     }
     const res = await fetch(`${BASE_URL}/members/${memberId}/chat`, {
       method: 'POST',
+      headers: authHeaders(),
       body: formData,
     })
     if (!res.ok) {
@@ -163,43 +183,51 @@ export const chatApi = {
     }
     const res = await fetch(`${BASE_URL}/members/${memberId}/chat/stream`, {
       method: 'POST',
+      headers: authHeaders(),
       body: formData,
     })
-    if (!res.ok) throw new ApiError(`HTTP ${res.status}`, res.status)
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      throw new ApiError(body.detail ?? `HTTP ${res.status}`, res.status)
+    }
 
     const reader = res.body?.getReader()
     if (!reader) throw new Error('No response body')
 
     const decoder = new TextDecoder()
     let buffer = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() ?? ''
-      for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const raw = line.slice(6)
-          if (raw === '[DONE]') return
-          try {
-            const parsed = JSON.parse(raw)
-            if (parsed.delta) {
-              yield { type: 'delta', data: parsed.delta }
-            } else if (parsed.report) {
-              yield { type: 'report', data: parsed.report }
-            } else if (parsed.intent) {
-              yield { type: 'intent', data: parsed.intent }
-            } else if (parsed.risk) {
-              yield { type: 'risk', data: parsed.risk }
-            } else if (parsed.error) {
-              yield { type: 'error', data: parsed.error }
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split(/\r?\n/)
+        buffer = lines.pop() ?? ''
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            const raw = line.slice(6).trim()
+            if (raw === '[DONE]') return
+            try {
+              const parsed = JSON.parse(raw)
+              if (parsed.delta) {
+                yield { type: 'delta', data: parsed.delta }
+              } else if (parsed.report) {
+                yield { type: 'report', data: parsed.report }
+              } else if (parsed.intent) {
+                yield { type: 'intent', data: parsed.intent }
+              } else if (parsed.risk) {
+                yield { type: 'risk', data: parsed.risk }
+              } else if (parsed.error) {
+                yield { type: 'error', data: parsed.error }
+              }
+            } catch {
+              // Not JSON, skip
             }
-         } catch {
-           // Not JSON, skip
-         }
-       }
-     }
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock()
     }
  },
 }
@@ -454,6 +482,7 @@ export const reportsApi = {
     const params = new URLSearchParams({ source })
     const res = await fetch(`${BASE_URL}/members/${memberId}/reports/upload?${params}`, {
       method: 'POST',
+      headers: authHeaders(),
       body: formData,
     })
     if (!res.ok) {

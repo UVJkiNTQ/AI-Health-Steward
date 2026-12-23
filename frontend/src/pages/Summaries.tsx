@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { summariesApi, type HealthSummary } from '@/lib/api'
 import { useMemberStore } from '@/stores/memberStore'
 import MemberSwitcher from '@/components/MemberSwitcher'
@@ -194,8 +195,20 @@ export default function Summaries() {
               <>
                 <Overview s={selected} />
                 <TrendTable s={selected} />
-                <article className="prose prose-sm max-w-none text-slate-700">
-                  <ReactMarkdown>{selected.content}</ReactMarkdown>
+                <article className="prose prose-sm max-w-none overflow-x-auto text-slate-700">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    components={{
+                      img: () => null,
+                      a: ({ href, children }) => (
+                        <a href={href} target="_blank" rel="noopener noreferrer">
+                          {children}
+                        </a>
+                      ),
+                    }}
+                  >
+                    {selected.content}
+                  </ReactMarkdown>
                 </article>
               </>
             ) : (

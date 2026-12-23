@@ -253,6 +253,7 @@ class ReportRecord(Base):
     file_size: Mapped[int] = mapped_column(nullable=False)
     source: Mapped[str] = mapped_column(String(32), default="report_page", nullable=False)  # report_page / metric_input / chat
     status: Mapped[str] = mapped_column(String(16), default="uploaded", nullable=False)
+    is_redacted: Mapped[bool] = mapped_column(default=False, nullable=False)
     # uploaded → extracting → pending(待确认) → archived(已入档) / rejected / cancelled
 
     # AI extraction result (JSON)

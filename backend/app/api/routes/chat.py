@@ -84,28 +84,23 @@ class ChatHistoryResponse(BaseModel):
 
 
 def _file_to_data_url(file: UploadFile) -> str:
-    """Convert uploaded file to base64 data URL."""
-    content = file.file.read()
+    """Validate MIME and read uploaded file with a hard size cap."""
+    mime = file.content_type or "application/octet-stream"
+    if mime not in ALLOWED_IMAGE_TYPES and mime != ALLOWED_PDF_TYPE:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"不支持的文件类型: {mime}，仅支持 JPG/PNG/WebP/PDF",
+        )
+
+    content = file.file.read(MAX_IMAGE_SIZE + 1)
     if len(content) > MAX_IMAGE_SIZE:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="文件过大，请上传 20MB 以内的文件",
         )
 
-    mime = file.content_type or "application/octet-stream"
-
-    if mime in ALLOWED_IMAGE_TYPES:
-        b64 = base64.b64encode(content).decode("utf-8")
-        return f"data:{mime};base64,{b64}"
-
-    if mime == ALLOWED_PDF_TYPE:
-        b64 = base64.b64encode(content).decode("utf-8")
-        return f"data:application/pdf;base64,{b64}"
-
-    raise HTTPException(
-        status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-        detail=f"不支持的文件类型: {mime}，仅支持 JPG/PNG/WebP/PDF",
-    )
+    b64 = base64.b64encode(content).decode("utf-8")
+    return f"data:{mime};base64,{b64}"
 
 
 def _read_redacted_uploads(redacted_files: list[UploadFile]) -> list[tuple[bytes, str]] | None:
@@ -166,7 +161,7 @@ async def chat_history(
     pass the oldest message id as before_id to load older messages.
     """
     await _ensure_member(db, member_id)
-    limit = min(limit, 200)  # hard cap
+    limit = max(1, min(limit, 200))  # clamp to [1, 200]
     stmt = (
         select(ChatMessage)
         .where(ChatMessage.member_id == member_id, ChatMessage.source.in_(["webui", "proactive"]))
@@ -362,6 +357,7 @@ async def _run_async_chat(
             await db.commit()
 
             _async_chat_tasks[task_id] = {
+                "member_id": member_id,
                 "status": "done",
                 "reply": "".join(reply_parts),
                 "report": report_data,
@@ -371,6 +367,7 @@ async def _run_async_chat(
 
     except ProviderNotConfiguredError as e:
         _async_chat_tasks[task_id] = {
+            "member_id": member_id,
             "status": "error",
             "reply": "",
             "report": None,
@@ -380,10 +377,11 @@ async def _run_async_chat(
     except Exception as e:
         logger.exception("Async chat task %s failed", task_id)
         _async_chat_tasks[task_id] = {
+            "member_id": member_id,
             "status": "error",
             "reply": "",
             "report": None,
-            "error": f"AI 服务暂时不可用: {e}",
+            "error": "AI 服务暂时不可用，请稍后重试",
             "created_at": _time.time(),
         }
 
@@ -409,6 +407,7 @@ async def chat_async(
     _cleanup_async_tasks()
     task_id = str(uuid.uuid4())
     _async_chat_tasks[task_id] = {
+        "member_id": member_id,
         "status": "processing",
         "reply": "",
         "report": None,
@@ -436,7 +435,7 @@ async def get_chat_task(
     _cleanup_async_tasks()
 
     task = _async_chat_tasks.get(task_id)
-    if task is None:
+    if task is None or task.get("member_id") != member_id:
         raise HTTPException(status_code=404, detail="任务不存在或已过期")
 
     return {

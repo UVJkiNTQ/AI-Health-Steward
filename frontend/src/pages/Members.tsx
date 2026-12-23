@@ -29,15 +29,15 @@ export default function Members() {
   const [editing, setEditing] = useState<FamilyMember | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<FamilyMember | null>(null)
 
-  const { data: members = [], isLoading } = useQuery<FamilyMember[]>({
+  const { data: members = [], isLoading, isSuccess } = useQuery<FamilyMember[]>({
     queryKey: ['members'],
     queryFn: membersApi.list,
   })
 
-  // Sync fetched members to zustand store
+  // Sync fetched members to zustand store (including empty list after delete/wipe)
   useEffect(() => {
-    if (members.length > 0) setMembers(members)
-  }, [members, setMembers])
+    if (isSuccess) setMembers(members)
+  }, [isSuccess, members, setMembers])
 
   const createMutation = useMutation({
     mutationFn: (data: FamilyMemberInput) => membersApi.create(data),
@@ -86,16 +86,16 @@ export default function Members() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl p-8">
+    <div className="mx-auto max-w-5xl p-4 sm:p-8">
       {/* Header */}
-      <div className="mb-6 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <span className="material-symbols-rounded text-3xl text-primary">group</span>
-          <h1 className="text-2xl font-semibold text-slate-800">成员管理</h1>
+      <div className="mb-4 flex items-center justify-between gap-2 sm:mb-6">
+        <div className="flex items-center gap-2 sm:gap-3">
+          <span className="material-symbols-rounded text-2xl text-primary sm:text-3xl">group</span>
+          <h1 className="text-xl font-semibold text-slate-800 sm:text-2xl">成员管理</h1>
         </div>
         <button
           onClick={handleAdd}
-          className="flex items-center gap-1.5 rounded-field bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-hover"
+          className="flex shrink-0 items-center gap-1.5 rounded-field bg-primary px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-hover sm:px-4"
         >
           <span className="material-symbols-rounded text-xl">person_add</span>
           添加成员
@@ -103,8 +103,8 @@ export default function Members() {
       </div>
 
       {/* Table */}
-      <div className="overflow-hidden rounded-card border border-slate-200 bg-bg-primary">
-        <table className="w-full">
+      <div className="overflow-x-auto rounded-card border border-slate-200 bg-bg-primary">
+        <table className="w-full min-w-[540px]">
           <thead>
             <tr className="border-b border-slate-200 bg-bg-tertiary text-left text-sm text-slate-600">
               <th className="px-4 py-3 font-medium">姓名</th>
@@ -213,8 +213,8 @@ function MemberFormModal({ editing, onSubmit, onClose, loading, error }: MemberF
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-      <div className="w-full max-w-md rounded-card bg-bg-primary p-6 shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3 sm:p-4">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-card bg-bg-primary p-4 shadow-xl sm:p-6">
         <h2 className="mb-4 text-lg font-semibold text-slate-800">
           {editing ? '编辑成员' : '添加成员'}
         </h2>

@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.v1.router import api_router, pairing_router, admin_router
-from app.core.config import settings
+from app.core.config import get_settings, settings
 from app.core.database import async_session_factory
 from app.services.feishu import feishu_bot
 from app.services.summary_scheduler import scheduler_loop
@@ -51,21 +51,32 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response as StarletteResponse
 
 
+_CAPACITOR_ORIGINS = {"capacitor://localhost", "https://localhost"}
+
+
 class CORSSecurityMiddleware(BaseHTTPMiddleware):
-    """Reflect-Origin CORS: allows any origin, supports preflight OPTIONS.
-    
-    Mirrors openGym's approach:
-    - Reflects the requesting Origin back (not '*')
-    - Never sends Allow-Credentials (Bearer Token, not cookies)
-    - Allows GET, POST, PUT, DELETE, OPTIONS methods
-    - Allows Content-Type, Authorization headers
-    - OPTIONS preflight returns 204
+    """Allowlist-based CORS middleware honoring settings.CORS_ORIGINS.
+
+    Permits configured origins plus Capacitor WebView origins, and never
+    reflects arbitrary untrusted origins.
     """
+
+    @staticmethod
+    def _is_allowed_origin(origin: str) -> bool:
+        if not origin:
+            return False
+        if origin in _CAPACITOR_ORIGINS:
+            return True
+        return origin in get_settings().cors_origins_list
+
     async def dispatch(self, request, call_next):
         origin = request.headers.get("origin", "")
+        allowed = self._is_allowed_origin(origin)
 
         # Handle preflight OPTIONS
         if request.method == "OPTIONS" and origin:
+            if not allowed:
+                return StarletteResponse(status_code=403)
             return StarletteResponse(
                 status_code=204,
                 headers={
@@ -80,8 +91,8 @@ class CORSSecurityMiddleware(BaseHTTPMiddleware):
         # Process normal request
         response = await call_next(request)
 
-        # Add CORS headers to actual responses
-        if origin:
+        # Add CORS headers only for allowlisted origins
+        if allowed:
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
 

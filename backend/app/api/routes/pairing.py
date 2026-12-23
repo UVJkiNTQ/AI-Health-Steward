@@ -1,8 +1,5 @@
 """Pairing endpoints: generate pairing code, redeem for token, list/revoke devices.
 
-# Invalidate pairing cache on revoke/renew to prevent stale token access
-from app.core.security import _invalidate_pairing_cache
-
 Flow (modeled on openGym):
 1. Desktop (logged in / localhost) calls POST /pair/code → gets one-time 6-digit code
 2. Mobile app enters server URL + pairing code
@@ -26,6 +23,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.security import _invalidate_pairing_cache, require_admin
 from app.models.paired_device import PairedDevice
 
 router = APIRouter(prefix="/pair", tags=["pairing"])
@@ -139,25 +137,9 @@ class RenewResponse(BaseModel):
 @router.post("/code", response_model=PairingCodeResponse)
 async def generate_pairing_code(
     req: PairingCodeRequest,
-    request: Request,
+    _: None = Depends(require_admin),
 ) -> PairingCodeResponse:
-    """Generate a one-time pairing code (desktop only — localhost or existing auth)."""
-    # Security: only allow from localhost / same machine / Docker internal network
-    client_host = request.client.host if request.client else ""
-    is_local = (
-        client_host.startswith("127.")
-        or client_host.startswith("::1")
-        or client_host == "localhost"
-        or client_host.startswith("172.")  # Docker bridge network
-        or client_host.startswith("10.")   # Tailscale / VPN
-        or client_host.startswith("192.168.")  # LAN
-    )
-    if not is_local:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="配对码只能从本机生成",
-        )
-
+    """Generate a one-time pairing code (admin/local only)."""
     _cleanup_expired_codes()
 
     code = _generate_pairing_code()
@@ -269,9 +251,20 @@ async def get_device_info(
         .values(last_active_at=datetime.now(timezone.utc))
     )
 
-    # Check if token needs renewal (past half-life)
+    # Check if token is expired or needs renewal (past half-life)
     now = datetime.now(timezone.utc)
-    age = (now - device.token_issued_at.replace(tzinfo=timezone.utc)).total_seconds()
+    issued_at = (
+        device.token_issued_at.replace(tzinfo=timezone.utc)
+        if device.token_issued_at.tzinfo is None
+        else device.token_issued_at
+    )
+    age = (now - issued_at).total_seconds()
+    if age >= device.token_ttl:
+        _invalidate_pairing_cache()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token 已过期，请重新配对",
+        )
     if age > device.token_ttl / 2:
         # Issue new token
         new_token = _generate_bearer_token()
@@ -293,23 +286,10 @@ async def get_device_info(
 
 @router.get("/devices", response_model=list[DeviceInfo])
 async def list_devices(
-    request: Request,
+    _: None = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[DeviceInfo]:
-    """List all paired devices (desktop only — localhost)."""
-    client_host = request.client.host if request.client else ""
-    is_local = (
-        client_host.startswith("127.") or client_host.startswith("::1")
-        or client_host == "localhost"
-        or client_host.startswith("172.") or client_host.startswith("10.")
-        or client_host.startswith("192.168.")
-    )
-    if not is_local:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="只能从本机查看已配对设备",
-        )
-
+    """List all paired devices (admin/local only)."""
     result = await db.execute(
         select(PairedDevice).order_by(PairedDevice.paired_at.desc())
     )
@@ -332,23 +312,10 @@ async def list_devices(
 @router.delete("/devices/{device_id}")
 async def revoke_device(
     device_id: int,
-    request: Request,
+    _: None = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Revoke a paired device (desktop only — localhost)."""
-    client_host = request.client.host if request.client else ""
-    is_local = (
-        client_host.startswith("127.") or client_host.startswith("::1")
-        or client_host == "localhost"
-        or client_host.startswith("172.") or client_host.startswith("10.")
-        or client_host.startswith("192.168.")
-    )
-    if not is_local:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="只能从本机吊销设备",
-        )
-
+    """Revoke a paired device (admin/local only)."""
     result = await db.execute(
         select(PairedDevice).where(PairedDevice.id == device_id)
     )
@@ -386,6 +353,16 @@ async def verify_token(
     device = result.scalars().first()
     if device is None:
         raise HTTPException(status_code=401, detail="Token 无效或已吊销")
+
+    now = datetime.now(timezone.utc)
+    issued_at = (
+        device.token_issued_at.replace(tzinfo=timezone.utc)
+        if device.token_issued_at.tzinfo is None
+        else device.token_issued_at
+    )
+    if (now - issued_at).total_seconds() >= device.token_ttl:
+        _invalidate_pairing_cache()
+        raise HTTPException(status_code=401, detail="Token 已过期，请重新配对")
 
     # Update last active
     await db.execute(

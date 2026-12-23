@@ -37,7 +37,8 @@ export default function Reports() {
  const queryClient = useQueryClient()
   const [selectedReport, setSelectedReport] = useState<ReportRecord | null>(null)
   const [previewImage, setPreviewImage] = useState<string | null>(null)
-  const [pendingRedactFile, setPendingRedactFile] = useState<File | null>(null)
+  const [pendingRedact, setPendingRedact] = useState<{ file: File; memberId: number } | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const currentMember = members.find((m) => m.id === currentMemberId)
@@ -56,32 +57,32 @@ export default function Reports() {
   const uploadMutation = useMutation({
     mutationFn: ({ memberId, file, redactedFiles }: { memberId: number; file: File; redactedFiles?: File[] }) =>
       reportsApi.upload(memberId, file, 'report_page', redactedFiles),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['reports', currentMemberId] })
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
     },
   })
 
   const deleteMutation = useMutation({
     mutationFn: ({ memberId, reportId }: { memberId: number; reportId: number }) =>
       reportsApi.delete(memberId, reportId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['reports', currentMemberId] })
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
     },
   })
 
   const retryMutation = useMutation({
     mutationFn: ({ memberId, reportId }: { memberId: number; reportId: number }) =>
       reportsApi.retry(memberId, reportId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['reports', currentMemberId] })
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
     },
   })
 
   const cancelMutation = useMutation({
     mutationFn: ({ memberId, reportId }: { memberId: number; reportId: number }) =>
       reportsApi.cancel(memberId, reportId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['reports', currentMemberId] })
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['reports', variables.memberId] })
     },
   })
 
@@ -89,7 +90,17 @@ export default function Reports() {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f || !currentMemberId) return
-    setPendingRedactFile(f)
+    const validTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+    if (!validTypes.includes(f.type) && !f.name.toLowerCase().endsWith('.pdf')) {
+      setFileError('仅支持 JPG/PNG/WebP/PDF 格式')
+      return
+    }
+    if (f.size > 20 * 1024 * 1024) {
+      setFileError('文件大小不能超过 20MB')
+      return
+    }
+    setFileError(null)
+    setPendingRedact({ file: f, memberId: Number(currentMemberId) })
   }
 
   if (!currentMemberId) {
@@ -137,6 +148,11 @@ export default function Reports() {
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto bg-bg-secondary p-3 sm:p-6">
+        {(fileError || uploadMutation.isError) && (
+          <div className="mb-3 rounded-field border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-600">
+            {fileError || `上传失败: ${uploadMutation.error instanceof Error ? uploadMutation.error.message : '未知错误'}`}
+          </div>
+        )}
         {isLoading ? (
           <div className="flex h-64 items-center justify-center">
             <span className="material-symbols-rounded animate-spin text-3xl text-slate-300">progress_activity</span>
@@ -273,19 +289,18 @@ export default function Reports() {
       )}
 
       {/* Redaction modal before upload */}
-      {pendingRedactFile && (
+      {pendingRedact && (
         <RedactionModal
-          file={pendingRedactFile}
-          onCancel={() => setPendingRedactFile(null)}
+          file={pendingRedact.file}
+          onCancel={() => setPendingRedact(null)}
           onConfirm={(originalFile, redactedFiles) => {
-            setPendingRedactFile(null)
-            if (currentMemberId) {
-              uploadMutation.mutate({
-                memberId: Number(currentMemberId),
-                file: originalFile,
-                redactedFiles,
-              })
-            }
+            const targetMemberId = pendingRedact.memberId
+            setPendingRedact(null)
+            uploadMutation.mutate({
+              memberId: targetMemberId,
+              file: originalFile,
+              redactedFiles,
+            })
           }}
         />
       )}

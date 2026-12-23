@@ -30,8 +30,6 @@ def _build_chunk_text(member_id: int, report: ReportRecord, extraction: dict) ->
         parts.append(f"报告类型: {report.report_type}")
     if report.report_date:
         parts.append(f"报告日期: {report.report_date.strftime('%Y-%m-%d')}")
-    if report.patient_name:
-        parts.append(f"患者: {report.patient_name}")
     if report.summary:
         parts.append(f"摘要: {report.summary}")
 
@@ -176,6 +174,14 @@ async def search_reports(
         logger.error("Query embedding failed: %s", e)
         return []
 
+    if not query_embedding or len(query_embedding) != EMBEDDING_DIM:
+        logger.error(
+            "Query embedding dimension mismatch: got %d, expected %d",
+            len(query_embedding) if query_embedding else 0,
+            EMBEDDING_DIM,
+        )
+        return []
+
     from sqlalchemy import text as sql_text
 
     stmt = sql_text("""
@@ -183,6 +189,7 @@ async def search_reports(
                rc.embedding <=> :query_vec AS distance
         FROM report_chunks rc
         WHERE rc.member_id = :member_id
+          AND rc.embedding IS NOT NULL
         ORDER BY rc.embedding <=> :query_vec
         LIMIT :limit
     """)

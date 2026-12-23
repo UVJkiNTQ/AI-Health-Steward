@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 # lost records and "清除所有健康数据" left them in the database.
 # Config-only tables are excluded on purpose — channel credentials are not
 # health data and should survive an export/wipe cycle.
-_CONFIG_ONLY_TABLES = {"alembic_version", "feishu_channels"}
+_CONFIG_ONLY_TABLES = {"alembic_version", "feishu_channels", "paired_devices"}
 
 
 def _health_tables() -> list[Any]:
@@ -128,12 +128,33 @@ _FIELD_TO_ENV: dict[str, str] = {
 }
 
 
+def _validate_env_value(key: str, val: str) -> str:
+    """Reject control characters that would inject extra lines into .env."""
+    if any(ch in val for ch in ("\r", "\n", "\x00")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"配置项 {key} 包含非法换行或控制字符",
+        )
+    if key.endswith("_BASE") and val.strip():
+        from urllib.parse import urlparse
+
+        parsed = urlparse(val.strip())
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"配置项 {key} 必须为有效的 http/https 地址",
+            )
+    return val
+
+
 def _update_env_file(env_path: str, updates: dict[str, str]) -> None:
     """Write updated key-value pairs into .env file, preserving other lines."""
+    for key, val in updates.items():
+        _validate_env_value(key, val)
     if not os.path.isfile(env_path):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f".env file not found at {env_path}",
+            detail="配置文件 .env 不存在",
         )
 
     with open(env_path, "r", encoding="utf-8") as f:

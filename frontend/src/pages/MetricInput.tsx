@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import ReportConfirmModal from '@/components/ReportConfirmModal'
 import { ExamTimeline, LabTabContent, SOURCE_LABELS } from '@/components/MetricViews'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -107,6 +107,11 @@ export default function MetricInput() {
   const queryClient = useQueryClient()
 
   const currentMember = members.find((m) => m.id === currentMemberId)
+
+  // Reset tab index on member switch so dynamic tabs never point out-of-bounds.
+  useEffect(() => {
+    setActiveTab(0)
+  }, [currentMemberId])
 
   // Fetch all metrics for dynamic tabs
   const { data: allMemberMetrics = [] } = useQuery({
@@ -223,6 +228,7 @@ export default function MetricInput() {
       metricsApi.create(String(currentMemberId), { ...data, source_type: 'manual' as SourceType }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['metrics', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['metrics-all', currentMemberId] })
       setShowAddModal(false)
     },
   })
@@ -232,6 +238,7 @@ export default function MetricInput() {
       metricsApi.update(data.id, { value: data.value, measured_at: data.measured_at, context: data.context }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['metrics', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['metrics-all', currentMemberId] })
       setEditRecord(null)
     },
   })
@@ -240,6 +247,7 @@ export default function MetricInput() {
     mutationFn: (id: number) => metricsApi.delete(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['metrics', currentMemberId] })
+      queryClient.invalidateQueries({ queryKey: ['metrics-all', currentMemberId] })
     },
   })
 
@@ -334,41 +342,41 @@ export default function MetricInput() {
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-3">
-        <div className="flex items-center gap-2">
-          <span className="material-symbols-rounded text-primary">monitoring</span>
-          <h1 className="text-lg font-medium text-slate-800">健康指标</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5 sm:px-6 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="material-symbols-rounded shrink-0 text-primary">monitoring</span>
+          <h1 className="truncate text-base font-medium text-slate-800 sm:text-lg">健康指标</h1>
           {currentMember && (
-            <span className="ml-2 rounded-full bg-primary-light px-2 py-0.5 text-xs text-primary">
+            <span className="ml-1 hidden rounded-full bg-primary-light px-2 py-0.5 text-xs text-primary sm:ml-2 sm:inline">
               {currentMember.name}
             </span>
           )}
         </div>
-        <div className="flex gap-2">
+        <div className="flex shrink-0 gap-2">
           <button
             onClick={() => setShowReportModal(true)}
-            className="flex items-center gap-1.5 rounded-field border border-slate-200 px-3 py-2 text-sm text-slate-600 transition hover:border-primary hover:text-primary"
+            className="flex items-center gap-1 rounded-field border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600 transition hover:border-primary hover:text-primary sm:gap-1.5 sm:px-3 sm:py-2 sm:text-sm"
           >
-            <span className="material-symbols-rounded text-lg">attach_file</span>
+            <span className="material-symbols-rounded text-base sm:text-lg">attach_file</span>
             上传报告
           </button>
           <button
             onClick={handleAddClick}
-            className="flex items-center gap-1.5 rounded-field bg-primary px-3 py-2 text-sm text-white transition hover:bg-primary-hover"
+            className="flex items-center gap-1 rounded-field bg-primary px-2.5 py-1.5 text-xs text-white transition hover:bg-primary-hover sm:gap-1.5 sm:px-3 sm:py-2 sm:text-sm"
           >
-            <span className="material-symbols-rounded text-lg">add</span>
+            <span className="material-symbols-rounded text-base sm:text-lg">add</span>
             新增数据
           </button>
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-slate-200 bg-white px-6">
+      <div className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 sm:px-6">
         {allTabs.map((t, i) => (
           <button
             key={i}
             onClick={() => setActiveTab(i)}
-            className={`relative px-4 py-2.5 text-sm font-medium transition ${
+            className={`relative shrink-0 whitespace-nowrap px-3 py-2.5 text-sm font-medium transition sm:px-4 ${
               activeTab === i ? 'text-primary' : 'text-slate-500 hover:text-slate-700'
             }`}
           >
@@ -379,13 +387,13 @@ export default function MetricInput() {
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto bg-bg-secondary p-6">
+      <div className="flex-1 overflow-y-auto bg-bg-secondary p-3 sm:p-6">
         {/* Lab tab: per-test charts */}
         {'type' in tab && tab.type === 'lab' && <LabTabContent allRecords={allRecords} tabLabel={tab.label} />}
 
         {/* Summary cards (skip for exam/lab tabs) */}
         {'type' in tab && (tab.type === 'exam' || tab.type === 'lab') ? null : (
-        <div className="mb-4 flex gap-4">
+        <div className="mb-4 grid grid-cols-2 gap-3 sm:flex sm:gap-4">
           {tab.groupInput ? (
             // Group display: e.g., blood pressure shows "125/80 mmHg"
             <div className="flex-1 rounded-card border border-slate-200 bg-white p-4">
@@ -859,8 +867,8 @@ function AddDataModal({ tab, selectedLineKey, onSelectLine, onClose, onSubmit, i
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="w-96 rounded-card bg-white p-6 shadow-lg" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-4" onClick={onClose}>
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-card bg-white p-4 shadow-lg sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-medium text-slate-800">新增{tab.label}数据</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600">
@@ -1086,8 +1094,8 @@ function EditModal({ tab, editData, allRecords, onClose, onSubmit, isLoading }: 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="w-96 rounded-card bg-white p-6 shadow-lg" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-4" onClick={onClose}>
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-card bg-white p-4 shadow-lg sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-medium text-slate-800">编辑{tab.label}数据</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600">

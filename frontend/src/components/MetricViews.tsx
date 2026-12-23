@@ -111,10 +111,10 @@ export function LabTabContent({ allRecords, tabLabel }: { allRecords: Record<str
                   <XAxis dataKey="time" tick={{ fontSize: 12, fill: '#94A3B8' }} />
                   <YAxis tick={{ fontSize: 12, fill: '#94A3B8' }} />
                   <Tooltip contentStyle={{ borderRadius: 8, border: '1px solid #E2E8F0', fontSize: 12 }} />
-                  {hasRef && latest.reference_upper && latest.reference_upper > 0 && (
+                  {hasRef && latest.reference_upper != null && latest.reference_upper > 0 && (
                     <ReferenceLine y={latest.reference_upper} stroke="#059669" strokeDasharray="3 3" strokeOpacity={0.4} />
                   )}
-                  {hasRef && latest.reference_lower && latest.reference_lower > 0 && (
+                  {hasRef && latest.reference_lower != null && (
                     <ReferenceLine y={latest.reference_lower} stroke="#059669" strokeDasharray="3 3" strokeOpacity={0.3} />
                   )}
                   <Line type="monotone" dataKey="value" name={testName} stroke="#059669" strokeWidth={2} connectNulls

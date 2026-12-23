@@ -61,5 +61,6 @@ docs/
 userdata/
 
 # Uploaded health reports (user data) — runtime storage, never commit
+uploads/
 backend/uploads/
 review/

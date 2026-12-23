@@ -45,11 +45,35 @@ export default function Chat() {
 
   const currentMember = members.find((m) => m.id === currentMemberId)
 
+  // Clear local attachment/redaction state on member switch to prevent cross-member upload leaks.
+  useEffect(() => {
+    setAttachedFile(null)
+    setAttachedRedactedFiles([])
+    setPendingRedactFile(null)
+    setPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return null
+    })
+  }, [currentMemberId])
+
+  // Revoke object URL on unmount.
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl)
+    }
+  }, [previewUrl])
+
   // Load persisted chat history when entering the page or switching members.
   useEffect(() => {
-    if (!currentMemberId) return
+    if (!currentMemberId) {
+      setIsLoadingHistory(false)
+      return
+    }
     const id = Number(currentMemberId)
-    if (useChatStore.getState().members[id]?.historyLoaded) return
+    if (useChatStore.getState().members[id]?.historyLoaded) {
+      setIsLoadingHistory(false)
+      return
+    }
     let cancelled = false
     setIsLoadingHistory(true)
     chatApi
@@ -106,7 +130,7 @@ export default function Chat() {
     e.target.value = ''
     if (!file) return
     const validTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
-    if (!validTypes.includes(file.type)) {
+    if (!validTypes.includes(file.type) && !file.name.toLowerCase().endsWith('.pdf')) {
       if (memberId != null) setError(memberId, '仅支持 JPG/PNG/WebP/PDF 格式')
       return
     }
@@ -278,6 +302,7 @@ export default function Chat() {
       if (memberId != null) {
         chatApi.getHistory(memberId).then(({ messages }) => {
           const restored: ChatMessage[] = messages.map((h) => ({
+            id: h.id,
             role: h.role as 'user' | 'assistant',
             content: h.content,
             timestamp: h.created_at || new Date().toISOString(),
@@ -287,7 +312,7 @@ export default function Chat() {
             isProactive: h.source === 'proactive',
           }))
           setHistory(memberId, restored)
-        })
+        }).catch((err) => console.error('Failed to refresh history after dismiss:', err))
       }
     } catch (err) {
       console.error('Failed to dismiss proactive message:', err)
@@ -301,6 +326,7 @@ export default function Chat() {
       if (memberId != null) {
         chatApi.getHistory(memberId).then(({ messages }) => {
           const restored: ChatMessage[] = messages.map((h) => ({
+            id: h.id,
             role: h.role as 'user' | 'assistant',
             content: h.content,
             timestamp: h.created_at || new Date().toISOString(),
@@ -310,7 +336,7 @@ export default function Chat() {
             isProactive: h.source === 'proactive',
           }))
           setHistory(memberId, restored)
-        })
+        }).catch((err) => console.error('Failed to refresh history after postpone:', err))
       }
     } catch (err) {
       console.error('Failed to postpone proactive message:', err)

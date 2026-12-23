@@ -109,8 +109,11 @@ class TextAPIProvider(ModelProvider):
             resp.raise_for_status()
             data = resp.json()
 
-        choice = data["choices"][0]
-        message = choice["message"]
+        choices = data.get("choices") or []
+        if not choices:
+            return ModelResponse(content="", tool_calls=None, finish_reason="stop", usage=data.get("usage"))
+        choice = choices[0]
+        message = choice.get("message") or {}
         tool_calls = None
         if message.get("tool_calls"):
             tool_calls = [
@@ -123,7 +126,7 @@ class TextAPIProvider(ModelProvider):
             ]
 
         return ModelResponse(
-            content=message.get("content", ""),
+            content=message.get("content") or "",
             tool_calls=tool_calls,
             finish_reason=choice.get("finish_reason", "stop"),
             usage=data.get("usage"),
@@ -148,8 +151,14 @@ class TextAPIProvider(ModelProvider):
                     if chunk == "[DONE]":
                         break
                     import json
-                    data = json.loads(chunk)
-                    delta = data["choices"][0].get("delta", {})
+                    try:
+                        data = json.loads(chunk)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
                     if content := delta.get("content"):
                         yield content
 

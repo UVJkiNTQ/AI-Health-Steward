@@ -460,6 +460,7 @@ class ConsultationService:
         ext = ext_map.get(mime, ".bin")
         file_name = f"chat_upload_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{ext}"
 
+        is_redacted = bool(redacted_pages)
         record = ReportRecord(
             member_id=member_id,
             file_name=file_name,
@@ -467,6 +468,7 @@ class ConsultationService:
             file_size=file_size,
             source="chat",
             status="extracting",
+            is_redacted=is_redacted,
         )
         self.db.add(record)
         await self.db.flush()
@@ -480,7 +482,7 @@ class ConsultationService:
             await asyncio.to_thread(save_redacted_pages, record.id, redacted_pages)
             prebuilt_data_urls = await asyncio.to_thread(load_redacted_data_urls, record.id) or []
 
-        prompt = await self._build_extract_prompt(member_id)
+        prompt = await self._build_extract_prompt(member_id, redacted=is_redacted)
 
         data, error = await self._run_multimodal_extraction(
             record, prompt, file_content, mime, prebuilt_data_urls=prebuilt_data_urls
@@ -496,12 +498,21 @@ class ConsultationService:
                 "extraction_json": f"[报告解析失败: {error}] 请用户描述报告内容。",
             }
 
-        record.extraction = json.dumps(data, ensure_ascii=False)
-        record.report_type = data.get("report_type")
         report_date_str = data.get("report_date")
-        record.report_date = datetime.fromisoformat(report_date_str) if report_date_str else None
+        parsed_date = None
+        if report_date_str:
+            try:
+                parsed_date = datetime.fromisoformat(str(report_date_str))
+            except (ValueError, TypeError):
+                parsed_date = None
+
+        raw_type = data.get("report_type")
+        raw_patient = data.get("patient_name")
+        record.extraction = json.dumps(data, ensure_ascii=False)
+        record.report_type = str(raw_type)[:128] if raw_type else None
+        record.report_date = parsed_date
         record.summary = data.get("summary")
-        record.patient_name = data.get("patient_name")
+        record.patient_name = None if is_redacted else (str(raw_patient)[:64] if raw_patient else None)
         record.status = "pending"
         await self.db.flush()
         await self.db.commit()
@@ -517,22 +528,15 @@ class ConsultationService:
 
     @staticmethod
     def _save_upload_file(record_id: int, ext: str, file_content: bytes) -> None:
-        """Save uploaded file to disk for thumbnail/preview."""
+        """Save uploaded file to UPLOAD_DIR (matching reports.py) until archival."""
         from pathlib import Path
-        from app.core.config import settings
-        # Stage in USERDATA_DIR root (will be relocated on confirm)
-        upload_dir = Path(settings.USERDATA_DIR)
+        from app.core.config import get_settings
+        upload_dir = Path(get_settings().UPLOAD_DIR)
         upload_dir.mkdir(parents=True, exist_ok=True)
         (upload_dir / f"{record_id}{ext}").write_bytes(file_content)
 
-    async def _build_extract_prompt(self, member_id: int) -> str:
-        """Build extraction prompt with member list and existing tag hints."""
-        members_result = await self.db.execute(
-            select(FamilyMember).where(FamilyMember.is_deleted.is_(False))
-        )
-        members = members_result.scalars().all()
-        member_names = ", ".join(f"{m.name}(关系:{m.member_relation})" for m in members)
-
+    async def _build_extract_prompt(self, member_id: int, redacted: bool = False) -> str:
+        """Build extraction prompt with existing tag hints (omitting names when redacted)."""
         existing_result = await self.db.execute(
             select(MetricRecord.metric_name).where(
                 MetricRecord.member_id == member_id,
@@ -547,6 +551,17 @@ class ConsultationService:
         tabs_hint += f"\n已有检查分类标签：{existing_exam_cats}" if existing_exam_cats else "\n已有检查分类标签：无"
         tabs_hint += "\n重要：report_name 和 finding_category 必须优先复用已有标签，仅当无法匹配时才新建简短标准名。"
 
+        if redacted:
+            return (
+                EXTRACT_PROMPT
+                + f"\n\n图片已做脱敏处理，patient_name 请返回 null。\n当前选中的成员ID：{member_id}{tabs_hint}"
+            )
+
+        members_result = await self.db.execute(
+            select(FamilyMember).where(FamilyMember.is_deleted.is_(False))
+        )
+        members = members_result.scalars().all()
+        member_names = ", ".join(f"{m.name}(关系:{m.member_relation})" for m in members)
         return EXTRACT_PROMPT + f"\n\n当前家庭成员列表：{member_names}\n当前选中的成员ID：{member_id}{tabs_hint}"
 
     async def _run_multimodal_extraction(
@@ -659,7 +674,7 @@ class ConsultationService:
         """
         result = await self.db.execute(
             select(ChatMessage)
-            .where(ChatMessage.member_id == member_id, ChatMessage.source == "webui")
+            .where(ChatMessage.member_id == member_id, ChatMessage.source == source)
             .order_by(ChatMessage.id.desc())
             .limit(10)
         )

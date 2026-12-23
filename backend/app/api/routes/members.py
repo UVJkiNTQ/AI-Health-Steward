@@ -64,6 +64,8 @@ async def update_member(
 ) -> FamilyMember:
     member = await _get_member_or_404(db, member_id)
     data = payload.model_dump(exclude_unset=True)
+    if "relationship" in data:
+        data["member_relation"] = data.pop("relationship")
     # Recompute BMI if height/weight changed and bmi not explicitly provided
     if ("height" in data or "weight" in data) and "bmi" not in data:
         height = data.get("height", member.height)

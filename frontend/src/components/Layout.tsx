@@ -18,14 +18,14 @@ export default function Layout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   // Global member fetch — ensures sidebar has members on any page entry
-  const { data: members = [] } = useQuery({
+  const { data: members = [], isSuccess } = useQuery({
     queryKey: ['members'],
     queryFn: membersApi.list,
   })
 
   useEffect(() => {
-    if (members.length > 0) setMembers(members)
-  }, [members, setMembers])
+    if (isSuccess) setMembers(members)
+  }, [isSuccess, members, setMembers])
 
   return (
     <div className="flex h-[100dvh] flex-col bg-bg-secondary md:flex-row">

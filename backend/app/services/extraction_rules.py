@@ -44,14 +44,17 @@ def filter_metrics(metrics: list[dict]) -> list[dict]:
 
 
 def normalize_extraction(data: dict) -> dict:
-    """Move known check-up metrics to exam findings; drop unknown metric names."""
+    """Move known check-up metrics to exam findings; normalize aliases and drop unknowns."""
     metrics = data.get("metrics") or []
     kept: list[dict] = []
     exam_items: list[dict] = []
     for m in metrics:
-        name = m.get("metric_name")
+        raw_name = m.get("metric_name")
+        name = METRIC_NAME_ALIASES.get(raw_name, raw_name)
         if name in ALLOWED_METRIC_NAMES:
-            kept.append(m)
+            item = dict(m)
+            item["metric_name"] = name
+            kept.append(item)
         elif name in ECG_METRIC_LABELS:
             exam_items.append({
                 "finding_category": "心电图",

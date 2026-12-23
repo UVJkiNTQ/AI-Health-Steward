@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from app.core.config import settings
+from app.core.config import get_settings, settings
 
 
 _SAFE_RE = re.compile(r'[\\/:*?"<>|]')
@@ -23,7 +23,7 @@ def _safe_name(text: str, fallback: str = "未命名") -> str:
 
 def get_userdata_dir() -> Path:
     """Return the configured user-data root, creating it if needed."""
-    p = Path(settings.USERDATA_DIR)
+    p = Path(get_settings().USERDATA_DIR)
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -71,7 +71,7 @@ def build_legacy_path(record_id: int, ext: str) -> Path:
 
 def get_redacted_dir(record_id: int) -> Path:
     """Directory storing redacted (de-identified) page images sent to LLMs."""
-    return Path(settings.UPLOAD_DIR) / "redacted" / str(record_id)
+    return Path(get_settings().UPLOAD_DIR) / "redacted" / str(record_id)
 
 
 def save_redacted_pages(record_id: int, pages: list[tuple[bytes, str]]) -> list[Path]:

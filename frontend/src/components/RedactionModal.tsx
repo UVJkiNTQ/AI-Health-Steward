@@ -7,6 +7,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 const MAX_LONG_EDGE = 2048
 const JPEG_QUALITY = 0.88
 const TOP_MASK_HEIGHT = 0.15
+const MAX_CACHED_PDF_PAGES = 2
 
 type ToolMode = 'rect' | 'brush'
 type MaskStyle = 'black' | 'mosaic'
@@ -53,6 +54,16 @@ export interface RedactionModalProps {
   onConfirm: (originalFile: File, redactedFiles: File[]) => void
 }
 
+function isPdfFile(file: File): boolean {
+  return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')
+}
+
+function releaseCanvas(c: HTMLCanvasElement | null | undefined) {
+  if (!c) return
+  c.width = 0
+  c.height = 0
+}
+
 function buildMosaicCanvas(base: HTMLCanvasElement): HTMLCanvasElement {
   const { width, height } = base
   const blockSize = Math.max(8, Math.round(Math.min(width, height) / 42))
@@ -76,11 +87,12 @@ function buildMosaicCanvas(base: HTMLCanvasElement): HTMLCanvasElement {
     oCtx.imageSmoothingEnabled = false
     oCtx.drawImage(small, 0, 0, smallW, smallH, 0, 0, width, height)
   }
+  releaseCanvas(small)
   return out
 }
 
 function traceBrushPath(ctx: CanvasRenderingContext2D, shape: BrushShape, w: number, h: number) {
-  const lineWidth = Math.max(4, shape.size * w)
+  const lineWidth = Math.max(4, shape.size * Math.min(w, h))
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   ctx.lineWidth = lineWidth
@@ -102,6 +114,7 @@ function drawShapes(
   page: RenderedPage,
   shapes: RedactShape[],
   getMosaic: () => HTMLCanvasElement,
+  scratchMaskCanvas: HTMLCanvasElement,
 ) {
   const { width: w, height: h } = page
   for (const shape of shapes) {
@@ -137,12 +150,13 @@ function drawShapes(
         }
         ctx.restore()
       } else {
-        // Mask the mosaic layer onto a scratch canvas so overlapping strokes fully replace pixels.
-        const maskCanvas = document.createElement('canvas')
-        maskCanvas.width = w
-        maskCanvas.height = h
-        const mCtx = maskCanvas.getContext('2d')
+        // Reuse a single scratch canvas across frames/strokes to avoid GPU/RAM churn.
+        if (scratchMaskCanvas.width !== w) scratchMaskCanvas.width = w
+        if (scratchMaskCanvas.height !== h) scratchMaskCanvas.height = h
+        const mCtx = scratchMaskCanvas.getContext('2d')
         if (!mCtx) continue
+        mCtx.globalCompositeOperation = 'source-over'
+        mCtx.clearRect(0, 0, w, h)
         const mode = traceBrushPath(mCtx, shape, w, h)
         if (mode === 'fill') {
           mCtx.fillStyle = '#000'
@@ -153,13 +167,39 @@ function drawShapes(
         }
         mCtx.globalCompositeOperation = 'source-in'
         mCtx.drawImage(getMosaic(), 0, 0, w, h)
-        ctx.drawImage(maskCanvas, 0, 0, w, h)
+        ctx.drawImage(scratchMaskCanvas, 0, 0, w, h)
       }
     }
   }
 }
 
 async function renderImageToPage(file: File): Promise<RenderedPage> {
+  // Prefer createImageBitmap with EXIF orientation support; fall back to HTMLImageElement.
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+      try {
+        const longEdge = Math.max(bitmap.width, bitmap.height)
+        const scale = longEdge > MAX_LONG_EDGE ? MAX_LONG_EDGE / longEdge : 1
+        const width = Math.max(1, Math.round(bitmap.width * scale))
+        const height = Math.max(1, Math.round(bitmap.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('无法初始化画布')
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, width, height)
+        ctx.drawImage(bitmap, 0, 0, width, height)
+        return { width, height, canvas }
+      } finally {
+        bitmap.close()
+      }
+    } catch {
+      // Fall through to HTMLImageElement
+    }
+  }
+
   const url = URL.createObjectURL(file)
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -186,6 +226,37 @@ async function renderImageToPage(file: File): Promise<RenderedPage> {
   }
 }
 
+async function renderPdfPage(
+  pdfDoc: pdfjsLib.PDFDocumentProxy,
+  pageIndex: number,
+): Promise<{ page: RenderedPage; renderTask: pdfjsLib.RenderTask } | RenderedPage> {
+  const pdfPage = await pdfDoc.getPage(pageIndex + 1)
+  const baseViewport = pdfPage.getViewport({ scale: 1 })
+  const longEdge = Math.max(baseViewport.width, baseViewport.height)
+  const targetScale = Math.min(2, MAX_LONG_EDGE / Math.max(1, longEdge))
+  const viewport = pdfPage.getViewport({ scale: Math.max(0.5, targetScale) })
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(viewport.width))
+  canvas.height = Math.max(1, Math.round(viewport.height))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    pdfPage.cleanup()
+    throw new Error('无法初始化 PDF 画布')
+  }
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  const renderTask = pdfPage.render({ canvas, viewport })
+  try {
+    await renderTask.promise
+  } catch (err) {
+    releaseCanvas(canvas)
+    pdfPage.cleanup()
+    throw err
+  }
+  pdfPage.cleanup()
+  return { width: canvas.width, height: canvas.height, canvas }
+}
+
 function canvasToJpegFile(canvas: HTMLCanvasElement, filename: string): Promise<File> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
@@ -203,130 +274,209 @@ function canvasToJpegFile(canvas: HTMLCanvasElement, filename: string): Promise<
 }
 
 export default function RedactionModal({ file, onCancel, onConfirm }: RedactionModalProps) {
-  const [pages, setPages] = useState<RenderedPage[]>([])
+  const [totalPages, setTotalPages] = useState(0)
   const [currentPage, setCurrentPage] = useState(0)
+  const [activePageData, setActivePageData] = useState<RenderedPage | null>(null)
   const [shapesByPage, setShapesByPage] = useState<Record<number, RedactShape[]>>({})
   const [loading, setLoading] = useState(true)
-  const [loadProgress, setLoadProgress] = useState<{ current: number; total: number } | null>(null)
+  const [pageLoading, setPageLoading] = useState(false)
+  const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
 
   const [toolMode, setToolMode] = useState<ToolMode>('rect')
   const [maskStyle, setMaskStyle] = useState<MaskStyle>('black')
   const [brushSize, setBrushSize] = useState<BrushSize>('md')
-  const [draftShape, setDraftShape] = useState<RedactShape | null>(null)
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null)
+  const loadingTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(null)
+  const imagePageRef = useRef<RenderedPage | null>(null)
+  const pageCacheRef = useRef<Map<number, RenderedPage>>(new Map())
   const mosaicCacheRef = useRef<Map<number, HTMLCanvasElement>>(new Map())
+  const scratchMaskRef = useRef<HTMLCanvasElement | null>(null)
+
   const drawingPointerIdRef = useRef<number | null>(null)
   const rectStartRef = useRef<Point | null>(null)
+  const draftShapeRef = useRef<RedactShape | null>(null)
+  const rafIdRef = useRef<number | null>(null)
+
+  const getScratchMask = useCallback(() => {
+    if (!scratchMaskRef.current) {
+      scratchMaskRef.current = document.createElement('canvas')
+    }
+    return scratchMaskRef.current
+  }, [])
+
+  const clearCaches = useCallback(() => {
+    pageCacheRef.current.forEach((p) => releaseCanvas(p.canvas))
+    pageCacheRef.current.clear()
+    mosaicCacheRef.current.forEach((c) => releaseCanvas(c))
+    mosaicCacheRef.current.clear()
+    if (imagePageRef.current) {
+      releaseCanvas(imagePageRef.current.canvas)
+      imagePageRef.current = null
+    }
+    releaseCanvas(scratchMaskRef.current)
+    scratchMaskRef.current = null
+  }, [])
 
   const getMosaicForPage = useCallback((pageIdx: number, page: RenderedPage): HTMLCanvasElement => {
     const cached = mosaicCacheRef.current.get(pageIdx)
     if (cached) return cached
+    // Keep mosaic cache bounded to current pages only
+    if (mosaicCacheRef.current.size >= MAX_CACHED_PDF_PAGES) {
+      const oldestKey = mosaicCacheRef.current.keys().next().value
+      if (oldestKey !== undefined) {
+        releaseCanvas(mosaicCacheRef.current.get(oldestKey))
+        mosaicCacheRef.current.delete(oldestKey)
+      }
+    }
     const mosaic = buildMosaicCanvas(page.canvas)
     mosaicCacheRef.current.set(pageIdx, mosaic)
     return mosaic
   }, [])
 
-  // Load image or PDF pages locally in browser
+  const redrawCanvas = useCallback(
+    (page: RenderedPage | null, pageIdx: number, shapes: RedactShape[], draft: RedactShape | null) => {
+      const canvas = canvasRef.current
+      if (!canvas || !page) return
+      if (canvas.width !== page.width) canvas.width = page.width
+      if (canvas.height !== page.height) canvas.height = page.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+
+      ctx.clearRect(0, 0, page.width, page.height)
+      ctx.drawImage(page.canvas, 0, 0)
+      const allShapes = draft ? [...shapes, draft] : shapes
+      if (allShapes.length > 0) {
+        drawShapes(ctx, page, allShapes, () => getMosaicForPage(pageIdx, page), getScratchMask())
+      }
+    },
+    [getMosaicForPage, getScratchMask],
+  )
+
+  // Open image or PDF document (lazy per-page rendering avoids large PDF OOM)
   useEffect(() => {
     let cancelled = false
-    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null
-    let pdfDoc: pdfjsLib.PDFDocumentProxy | null = null
-    mosaicCacheRef.current.clear()
+    clearCaches()
     setLoading(true)
+    setPageLoading(false)
     setLoadError(null)
-    setLoadProgress(null)
-    setPages([])
-    setShapesByPage({})
+    setTotalPages(0)
     setCurrentPage(0)
-    setDraftShape(null)
+    setActivePageData(null)
+    setShapesByPage({})
+    draftShapeRef.current = null
 
-    const load = async () => {
+    const loadDoc = async () => {
       try {
-        if (file.type === 'application/pdf') {
+        if (isPdfFile(file)) {
           const buf = await file.arrayBuffer()
           if (cancelled) return
-          loadingTask = pdfjsLib.getDocument({ data: buf })
-          pdfDoc = await loadingTask.promise
+          const task = pdfjsLib.getDocument({ data: buf })
+          loadingTaskRef.current = task
+          const doc = await task.promise
           if (cancelled) {
-            await loadingTask.destroy()
-            loadingTask = null
-            pdfDoc = null
+            await task.destroy().catch(() => undefined)
             return
           }
-          const numPages = pdfDoc.numPages
-          const rendered: RenderedPage[] = []
-          for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-            if (cancelled) break
-            setLoadProgress({ current: pageNum, total: numPages })
-            const pdfPage = await pdfDoc.getPage(pageNum)
-            const baseViewport = pdfPage.getViewport({ scale: 1 })
-            const longEdge = Math.max(baseViewport.width, baseViewport.height)
-            const targetScale = Math.min(2, MAX_LONG_EDGE / Math.max(1, longEdge))
-            const viewport = pdfPage.getViewport({ scale: Math.max(0.5, targetScale) })
-            const canvas = document.createElement('canvas')
-            canvas.width = Math.max(1, Math.round(viewport.width))
-            canvas.height = Math.max(1, Math.round(viewport.height))
-            const ctx = canvas.getContext('2d')
-            if (!ctx) throw new Error('无法初始化 PDF 画布')
-            ctx.fillStyle = '#ffffff'
-            ctx.fillRect(0, 0, canvas.width, canvas.height)
-            await pdfPage.render({ canvas, viewport }).promise
-            pdfPage.cleanup()
-            rendered.push({ width: canvas.width, height: canvas.height, canvas })
-          }
-          if (!cancelled) {
-            setPages(rendered)
-            setLoading(false)
-          }
+          pdfDocRef.current = doc
+          setTotalPages(doc.numPages)
+          setLoading(false)
         } else {
           const page = await renderImageToPage(file)
-          if (!cancelled) {
-            setPages([page])
-            setLoading(false)
+          if (cancelled) {
+            releaseCanvas(page.canvas)
+            return
           }
+          imagePageRef.current = page
+          setTotalPages(1)
+          setActivePageData(page)
+          setLoading(false)
         }
       } catch (err) {
         if (!cancelled) {
           setLoadError(err instanceof Error ? err.message : '文件解析失败，请重试')
           setLoading(false)
         }
-      } finally {
-        if (pdfDoc) {
-          pdfDoc.cleanup().catch(() => undefined)
-        }
-        if (loadingTask) {
-          loadingTask.destroy().catch(() => undefined)
-        }
       }
     }
 
-    load()
+    loadDoc()
+    return () => {
+      cancelled = true
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current)
+        rafIdRef.current = null
+      }
+      if (pdfDocRef.current) {
+        pdfDocRef.current.cleanup().catch(() => undefined)
+        pdfDocRef.current = null
+      }
+      if (loadingTaskRef.current) {
+        loadingTaskRef.current.destroy().catch(() => undefined)
+        loadingTaskRef.current = null
+      }
+      clearCaches()
+    }
+  }, [file, clearCaches])
+
+  // Lazily render only the currently viewed PDF page (LRU cache size = 2)
+  useEffect(() => {
+    if (loading || totalPages === 0) return
+    if (!isPdfFile(file)) return
+    const pdfDoc = pdfDocRef.current
+    if (!pdfDoc) return
+
+    const cached = pageCacheRef.current.get(currentPage)
+    if (cached) {
+      setActivePageData(cached)
+      return
+    }
+
+    let cancelled = false
+    setPageLoading(true)
+    setLoadError(null)
+
+    renderPdfPage(pdfDoc, currentPage)
+      .then((rendered) => {
+        const page = 'canvas' in rendered ? rendered : rendered.page
+        if (cancelled) {
+          releaseCanvas(page.canvas)
+          return
+        }
+        // Evict oldest cached page if over limit
+        if (pageCacheRef.current.size >= MAX_CACHED_PDF_PAGES) {
+          const oldestKey = pageCacheRef.current.keys().next().value
+          if (oldestKey !== undefined && oldestKey !== currentPage) {
+            releaseCanvas(pageCacheRef.current.get(oldestKey)?.canvas)
+            pageCacheRef.current.delete(oldestKey)
+            releaseCanvas(mosaicCacheRef.current.get(oldestKey))
+            mosaicCacheRef.current.delete(oldestKey)
+          }
+        }
+        pageCacheRef.current.set(currentPage, page)
+        setActivePageData(page)
+        setPageLoading(false)
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : '页面渲染失败')
+          setPageLoading(false)
+        }
+      })
+
     return () => {
       cancelled = true
     }
-  }, [file])
+  }, [file, loading, totalPages, currentPage])
 
-  // Redraw active canvas whenever page, shapes, or draft changes
+  // Redraw canvas whenever active page or saved shapes change
   useEffect(() => {
-    const canvas = canvasRef.current
-    const page = pages[currentPage]
-    if (!canvas || !page) return
-    if (canvas.width !== page.width) canvas.width = page.width
-    if (canvas.height !== page.height) canvas.height = page.height
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-
-    ctx.clearRect(0, 0, page.width, page.height)
-    ctx.drawImage(page.canvas, 0, 0)
-    const saved = shapesByPage[currentPage] ?? []
-    const allShapes = draftShape ? [...saved, draftShape] : saved
-    if (allShapes.length > 0) {
-      drawShapes(ctx, page, allShapes, () => getMosaicForPage(currentPage, page))
-    }
-  }, [pages, currentPage, shapesByPage, draftShape, getMosaicForPage])
+    if (!activePageData) return
+    redrawCanvas(activePageData, currentPage, shapesByPage[currentPage] ?? [], draftShapeRef.current)
+  }, [activePageData, currentPage, shapesByPage, redrawCanvas])
 
   const handleUndo = useCallback(() => {
     setShapesByPage((prev) => {
@@ -357,8 +507,16 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
     }
   }
 
+  const scheduleRedraw = useCallback(() => {
+    if (rafIdRef.current !== null) return
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = null
+      redrawCanvas(activePageData, currentPage, shapesByPage[currentPage] ?? [], draftShapeRef.current)
+    })
+  }, [activePageData, currentPage, shapesByPage, redrawCanvas])
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (loading || exporting || !pages[currentPage]) return
+    if (loading || pageLoading || exporting || !activePageData) return
     if (drawingPointerIdRef.current !== null) return
     const pt = getNormalizedPoint(e)
     if (!pt) return
@@ -368,15 +526,16 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
 
     if (toolMode === 'rect') {
       rectStartRef.current = pt
-      setDraftShape({ kind: 'rect', style: maskStyle, x: pt.x, y: pt.y, w: 0, h: 0 })
+      draftShapeRef.current = { kind: 'rect', style: maskStyle, x: pt.x, y: pt.y, w: 0, h: 0 }
     } else {
-      setDraftShape({
+      draftShapeRef.current = {
         kind: 'brush',
         style: maskStyle,
         size: BRUSH_WIDTHS[brushSize],
         points: [pt],
-      })
+      }
     }
+    scheduleRedraw()
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -385,20 +544,21 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
     if (!pt) return
     e.preventDefault()
 
-    setDraftShape((prev) => {
-      if (!prev) return null
-      if (prev.kind === 'rect') {
-        const start = rectStartRef.current ?? { x: prev.x, y: prev.y }
-        return {
-          ...prev,
-          x: start.x,
-          y: start.y,
-          w: pt.x - start.x,
-          h: pt.y - start.y,
-        }
+    const prev = draftShapeRef.current
+    if (!prev) return
+    if (prev.kind === 'rect') {
+      const start = rectStartRef.current ?? { x: prev.x, y: prev.y }
+      draftShapeRef.current = {
+        ...prev,
+        x: start.x,
+        y: start.y,
+        w: pt.x - start.x,
+        h: pt.y - start.y,
       }
-      return { ...prev, points: [...prev.points, pt] }
-    })
+    } else {
+      prev.points.push(pt)
+    }
+    scheduleRedraw()
   }
 
   const commitDraft = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -409,20 +569,24 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
     drawingPointerIdRef.current = null
     rectStartRef.current = null
 
-    setDraftShape((prev) => {
-      if (!prev) return null
-      const valid =
-        prev.kind === 'rect'
-          ? Math.abs(prev.w) > 0.005 && Math.abs(prev.h) > 0.005
-          : prev.points.length > 0
-      if (valid) {
-        setShapesByPage((map) => ({
-          ...map,
-          [currentPage]: [...(map[currentPage] ?? []), prev],
-        }))
-      }
-      return null
-    })
+    const committed = draftShapeRef.current
+    draftShapeRef.current = null
+    if (!committed) return
+
+    const valid =
+      committed.kind === 'rect'
+        ? Math.abs(committed.w) > 0.005 && Math.abs(committed.h) > 0.005
+        : committed.points.length > 0
+
+    if (valid) {
+      const targetPage = currentPage
+      setShapesByPage((map) => ({
+        ...map,
+        [targetPage]: [...(map[targetPage] ?? []), committed],
+      }))
+    } else {
+      scheduleRedraw()
+    }
   }
 
   const handleMaskTopCurrent = () => {
@@ -437,7 +601,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
     const topMask: RedactShape = { kind: 'rect', style: maskStyle, x: 0, y: 0, w: 1, h: TOP_MASK_HEIGHT }
     setShapesByPage((prev) => {
       const next: Record<number, RedactShape[]> = { ...prev }
-      for (let i = 0; i < pages.length; i++) {
+      for (let i = 0; i < totalPages; i++) {
         next[i] = [...(next[i] ?? []), topMask]
       }
       return next
@@ -449,30 +613,68 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
   }
 
   const handleConfirm = async () => {
-    if (pages.length === 0 || exporting) return
+    if (totalPages === 0 || exporting) return
     setExporting(true)
     setLoadError(null)
     try {
       const exported: File[] = []
-      for (let i = 0; i < pages.length; i++) {
-        const page = pages[i]
+      const pdfDoc = pdfDocRef.current
+      const scratch = getScratchMask()
+
+      for (let i = 0; i < totalPages; i++) {
+        if (totalPages > 1) setExportProgress({ current: i + 1, total: totalPages })
+
+        let page: RenderedPage
+        let ownsCanvas = false
+        if (pdfDoc) {
+          const cached = pageCacheRef.current.get(i)
+          if (cached) {
+            page = cached
+          } else {
+            const rendered = await renderPdfPage(pdfDoc, i)
+            page = 'canvas' in rendered ? rendered : rendered.page
+            ownsCanvas = true
+          }
+        } else if (imagePageRef.current) {
+          page = imagePageRef.current
+        } else {
+          throw new Error('图像数据已失效，请重新打开')
+        }
+
         const outCanvas = document.createElement('canvas')
         outCanvas.width = page.width
         outCanvas.height = page.height
-        const ctx = outCanvas.getContext('2d')
-        if (!ctx) throw new Error('无法创建导出画布')
-        ctx.drawImage(page.canvas, 0, 0)
-        const shapes = shapesByPage[i] ?? []
-        if (shapes.length > 0) {
-          drawShapes(ctx, page, shapes, () => getMosaicForPage(i, page))
+        let tempMosaic: HTMLCanvasElement | null = null
+        try {
+          const ctx = outCanvas.getContext('2d')
+          if (!ctx) throw new Error('无法创建导出画布')
+          ctx.drawImage(page.canvas, 0, 0)
+          const shapes = shapesByPage[i] ?? []
+          if (shapes.length > 0) {
+            drawShapes(
+              ctx,
+              page,
+              shapes,
+              () => {
+                if (!tempMosaic) tempMosaic = buildMosaicCanvas(page.canvas)
+                return tempMosaic
+              },
+              scratch,
+            )
+          }
+          const jpgFile = await canvasToJpegFile(outCanvas, `redacted_page_${i + 1}.jpg`)
+          exported.push(jpgFile)
+        } finally {
+          releaseCanvas(outCanvas)
+          releaseCanvas(tempMosaic)
+          if (ownsCanvas) releaseCanvas(page.canvas)
         }
-        const jpgFile = await canvasToJpegFile(outCanvas, `redacted_page_${i + 1}.jpg`)
-        exported.push(jpgFile)
       }
       onConfirm(file, exported)
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '导出失败，请重试')
       setExporting(false)
+      setExportProgress(null)
     }
   }
 
@@ -482,7 +684,10 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
   return (
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-0 sm:p-4"
-      onClick={exporting ? undefined : onCancel}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (!exporting) onCancel()
+      }}
     >
       <div
         className="flex h-[100dvh] w-full max-w-4xl flex-col overflow-hidden rounded-none bg-white shadow-xl sm:h-auto sm:max-h-[95vh] sm:rounded-card"
@@ -572,12 +777,12 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
           <button
             type="button"
             onClick={handleMaskTopCurrent}
-            disabled={loading || pages.length === 0}
+            disabled={loading || totalPages === 0}
             className="min-h-[32px] shrink-0 whitespace-nowrap rounded-field border border-slate-200 bg-white px-2 text-slate-700 hover:bg-slate-100 disabled:opacity-40 sm:min-h-[34px] sm:px-2.5"
           >
             遮挡本页顶部
           </button>
-          {pages.length > 1 && (
+          {totalPages > 1 && (
             <button
               type="button"
               onClick={handleMaskTopAll}
@@ -613,14 +818,14 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
 
         {/* Canvas area */}
         <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-slate-200/70 p-1.5 sm:min-h-[280px] sm:p-4">
-          {loading ? (
+          {loading || pageLoading ? (
             <div className="flex flex-col items-center gap-2 text-slate-500">
               <span className="material-symbols-rounded animate-spin text-3xl text-primary">progress_activity</span>
               <span className="text-sm">
-                {loadProgress ? `正在渲染 PDF 第 ${loadProgress.current} / ${loadProgress.total} 页...` : '正在加载文件...'}
+                {pageLoading ? `正在渲染第 ${currentPage + 1} / ${totalPages} 页...` : '正在加载文件...'}
               </span>
             </div>
-          ) : loadError && pages.length === 0 ? (
+          ) : loadError && !activePageData ? (
             <div className="text-center text-sm text-red-600">{loadError}</div>
           ) : (
             <canvas
@@ -638,7 +843,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
         {/* Pagination & Footer */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:px-4 sm:py-3">
           <div className="flex items-center gap-2 text-xs text-slate-500">
-            {pages.length > 1 ? (
+            {totalPages > 1 ? (
               <>
                 <button
                   type="button"
@@ -649,12 +854,12 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
                   上一页
                 </button>
                 <span className="min-w-[68px] text-center font-medium text-slate-700 sm:min-w-[80px]">
-                  {currentPage + 1} / {pages.length} 页
+                  {currentPage + 1} / {totalPages} 页
                 </span>
                 <button
                   type="button"
-                  onClick={() => setCurrentPage((p) => Math.min(pages.length - 1, p + 1))}
-                  disabled={currentPage >= pages.length - 1 || exporting}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages - 1, p + 1))}
+                  disabled={currentPage >= totalPages - 1 || exporting}
                   className="min-h-[32px] rounded-field border border-slate-200 px-2 text-slate-700 hover:bg-slate-50 disabled:opacity-40 sm:min-h-[34px] sm:px-2.5"
                 >
                   下一页
@@ -670,7 +875,7 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
             )}
           </div>
 
-          {loadError && pages.length > 0 && (
+          {loadError && activePageData && (
             <span className="text-xs text-red-600">{loadError}</span>
           )}
 
@@ -686,11 +891,15 @@ export default function RedactionModal({ file, onCancel, onConfirm }: RedactionM
             <button
               type="button"
               onClick={handleConfirm}
-              disabled={loading || pages.length === 0 || exporting}
+              disabled={loading || pageLoading || totalPages === 0 || exporting}
               className="flex min-h-[34px] items-center gap-1.5 rounded-field bg-primary px-3 text-sm text-white hover:bg-primary-hover disabled:opacity-50 sm:min-h-[36px] sm:px-4"
             >
               {exporting && <span className="material-symbols-rounded animate-spin text-base">progress_activity</span>}
-              {exporting ? '处理中...' : '确认并上传'}
+              {exporting
+                ? exportProgress
+                  ? `导出 ${exportProgress.current}/${exportProgress.total}...`
+                  : '处理中...'
+                : '确认并上传'}
             </button>
           </div>
         </div>

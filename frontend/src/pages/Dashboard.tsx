@@ -45,8 +45,10 @@ export default function Dashboard() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: ({ type, id }: { type: string; id: number }) =>
-      profileApi.deleteRecord(Number(currentMemberId), type, id),
+    mutationFn: ({ type, id, ids }: { type: string; id: number; ids?: number[] }) => {
+      const targetIds = ids && ids.length > 0 ? ids : [id]
+      return Promise.all(targetIds.map((itemId) => profileApi.deleteRecord(Number(currentMemberId), type, itemId)))
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['profile', currentMemberId] }),
   })
 
@@ -133,20 +135,22 @@ export default function Dashboard() {
     }
   }
 
-  // Group lab/exam by report name / category
+  // Group lab/exam by report name / category (keyed by type+name to avoid collision)
   const reportGroups: { name: string; type: 'lab' | 'exam'; records: Record<string, MetricRecord[]> }[] = []
   const groupMap: Record<string, { name: string; type: 'lab' | 'exam'; records: Record<string, MetricRecord[]> }> = {}
   for (const r of allMetrics) {
     if (r.metric_name.startsWith('lab:')) {
       const name = r.metric_name.split(':')[1] || '检验报告'
-      if (!groupMap[name]) groupMap[name] = { name, type: 'lab', records: {} }
-      if (!groupMap[name].records[r.metric_name]) groupMap[name].records[r.metric_name] = []
-      groupMap[name].records[r.metric_name].push(r)
+      const key = `lab:${name}`
+      if (!groupMap[key]) groupMap[key] = { name, type: 'lab', records: {} }
+      if (!groupMap[key].records[r.metric_name]) groupMap[key].records[r.metric_name] = []
+      groupMap[key].records[r.metric_name].push(r)
     } else if (r.metric_name.startsWith('exam:')) {
       const name = r.metric_name.split(':')[1] || '检查发现'
-      if (!groupMap[name]) groupMap[name] = { name, type: 'exam', records: {} }
-      if (!groupMap[name].records[r.metric_name]) groupMap[name].records[r.metric_name] = []
-      groupMap[name].records[r.metric_name].push(r)
+      const key = `exam:${name}`
+      if (!groupMap[key]) groupMap[key] = { name, type: 'exam', records: {} }
+      if (!groupMap[key].records[r.metric_name]) groupMap[key].records[r.metric_name] = []
+      groupMap[key].records[r.metric_name].push(r)
     }
   }
   reportGroups.push(...Object.values(groupMap))
@@ -359,7 +363,7 @@ export default function Dashboard() {
                 <StatusPicker key="status" value={earliest.status} onSelect={(status) => statusMutation.mutate({ ids, status })} />,
                 earliest.diagnosed_date ?? null,
               ]}
-              onDelete={() => deleteMutation.mutate({ type: 'diagnoses', id: earliest.id })}
+              onDelete={() => deleteMutation.mutate({ type: 'diagnoses', id: earliest.id, ids })}
             />
           ))}
         </SectionCard>
@@ -457,8 +461,8 @@ export default function Dashboard() {
       </div>
 
       {reportDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setReportDetail(null)}>
-          <div className="max-h-[85vh] w-[700px] overflow-y-auto rounded-card bg-white p-6 shadow-lg" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-4" onClick={() => setReportDetail(null)}>
+          <div className="max-h-[90vh] w-[calc(100vw-1.5rem)] max-w-[700px] overflow-y-auto rounded-card bg-white p-4 shadow-lg sm:p-6" onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className={`material-symbols-rounded text-lg ${reportDetail.type === 'lab' ? 'text-green-600' : 'text-amber-600'}`}>
@@ -618,8 +622,8 @@ function AddProfileModal({ type, memberId, onClose, onSuccess }: {
   const title = TITLE_MAP[type] ?? type
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="w-96 rounded-card bg-white p-6 shadow-lg" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-4" onClick={onClose}>
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-card bg-white p-4 shadow-lg sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-medium text-slate-800">新增{title}记录</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600">

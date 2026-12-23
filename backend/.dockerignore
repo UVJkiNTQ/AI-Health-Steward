@@ -3,6 +3,11 @@
 .env
 .env.*
 userdata
+uploads/
+.venv/
+venv/
+tests/
+scripts/
 __pycache__/
 *.py[cod]
 .pytest_cache/

@@ -36,7 +36,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
 
   // If report is provided, use its extraction; otherwise upload mode
   const [currentReport, setCurrentReport] = useState<ReportRecord | null>(report || null)
-  const [pendingRedactFile, setPendingRedactFile] = useState<File | null>(null)
+  const [pendingRedact, setPendingRedact] = useState<{ file: File; memberId: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   // Selection state
@@ -95,12 +95,17 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
     e.target.value = ''
     if (!f || !currentMemberId) return
     const validTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
-    if (!validTypes.includes(f.type)) {
+    const isValidPdfExt = f.name.toLowerCase().endsWith('.pdf')
+    if (!validTypes.includes(f.type) && !isValidPdfExt) {
       setError('仅支持 JPG/PNG/WebP/PDF')
       return
     }
+    if (f.size > 20 * 1024 * 1024) {
+      setError('文件大小不能超过 20MB')
+      return
+    }
     setError(null)
-    setPendingRedactFile(f)
+    setPendingRedact({ file: f, memberId: Number(currentMemberId) })
   }
 
   const toggle = (set: Set<number>, idx: number, setter: (s: Set<number>) => void) => {
@@ -116,6 +121,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
     : null
 
   return (
+    <>
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-0" onClick={onClose}>
       <div className="max-h-[90vh] w-[calc(100vw-1.5rem)] max-w-[600px] overflow-y-auto rounded-card bg-white p-4 shadow-lg sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
@@ -132,7 +138,7 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
           <>
             <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={handleFileSelect} className="hidden" />
             <div
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => { if (!uploadMutation.isPending) fileInputRef.current?.click() }}
               className="flex cursor-pointer flex-col items-center justify-center rounded-field border-2 border-dashed border-slate-200 py-12 transition hover:border-primary hover:bg-primary-light/30"
             >
               {uploadMutation.isPending ? (
@@ -295,7 +301,10 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
                   </button>
                 )}
                 <button
-                  onClick={() => currentMemberId && confirmMutation.mutate(Number(currentMemberId))}
+                  onClick={() => {
+                    const targetMemberId = currentReport?.member_id ?? (currentMemberId ? Number(currentMemberId) : null)
+                    if (targetMemberId != null) confirmMutation.mutate(targetMemberId)
+                  }}
                   disabled={confirmMutation.isPending}
                   className="flex-1 rounded-field bg-primary py-2 text-sm text-white hover:bg-primary-hover disabled:opacity-50"
                 >
@@ -306,23 +315,23 @@ export default function ReportConfirmModal({ report, uploadSource = 'metric_inpu
           </div>
         )}
       </div>
-      {pendingRedactFile && (
-        <RedactionModal
-          file={pendingRedactFile}
-          onCancel={() => setPendingRedactFile(null)}
-          onConfirm={(originalFile, redactedFiles) => {
-            setPendingRedactFile(null)
-            if (currentMemberId) {
-              uploadMutation.mutate({
-                memberId: Number(currentMemberId),
-                file: originalFile,
-                redactedFiles,
-              })
-            }
-          }}
-        />
-      )}
     </div>
+    {pendingRedact && (
+      <RedactionModal
+        file={pendingRedact.file}
+        onCancel={() => setPendingRedact(null)}
+        onConfirm={(originalFile, redactedFiles) => {
+          const targetMemberId = pendingRedact.memberId
+          setPendingRedact(null)
+          uploadMutation.mutate({
+            memberId: targetMemberId,
+            file: originalFile,
+            redactedFiles,
+          })
+        }}
+      />
+    )}
+    </>
   )
 }
 

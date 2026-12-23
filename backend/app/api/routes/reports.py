@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import get_settings, settings
 from app.core.database import get_db
 from app.core.utils import compute_age
 from app.models.family import FamilyMember
@@ -63,8 +63,17 @@ def _safe_filename(raw: str | None) -> str:
 
 
 def _structured_root() -> Path:
-    """USERDATA_DIR resolved once, used as the containment boundary."""
-    return Path(settings.USERDATA_DIR).resolve()
+    """USERDATA_DIR resolved dynamically, used as the containment boundary."""
+    return Path(get_settings().USERDATA_DIR).resolve()
+
+
+def _resolve_upload_dir() -> Path:
+    """Return current UPLOAD_DIR, falling back to module UPLOAD_DIR if monkeypatched."""
+    configured = Path(get_settings().UPLOAD_DIR)
+    default_dir = Path(__file__).resolve().parents[2] / "uploads"
+    if UPLOAD_DIR != default_dir:
+        return UPLOAD_DIR
+    return configured
 
 
 def _oversize_error() -> HTTPException:
@@ -130,9 +139,13 @@ def _resolve_file_path(record: ReportRecord) -> Path:
         if candidate.is_file() and candidate.is_relative_to(root):
             return candidate
     ext = EXT_MAP.get(record.file_type, ".bin")
-    legacy = (UPLOAD_DIR / f"{record.id}{ext}").resolve()
+    legacy = (_resolve_upload_dir() / f"{record.id}{ext}").resolve()
     if legacy.is_file():
         return legacy
+    # Fallback for chat uploads previously staged directly in USERDATA_DIR root.
+    userdata_legacy = (_structured_root() / f"{record.id}{ext}").resolve()
+    if userdata_legacy.is_file() and userdata_legacy.is_relative_to(_structured_root()):
+        return userdata_legacy
     raise FileNotFoundError(f"Report file not found for record {record.id}")
 
 
@@ -158,8 +171,8 @@ async def _relocate_to_structured(db, record: ReportRecord, member: FamilyMember
     import shutil
     shutil.move(str(old_path), str(new_path))
     try:
-        rel = new_path.relative_to(Path(settings.USERDATA_DIR))
-        record.file_name = str(rel)
+        rel = new_path.relative_to(_structured_root())
+        record.file_name = rel.as_posix()
     except ValueError:
         record.file_name = new_path.name
 
@@ -348,6 +361,7 @@ async def upload_report(
     redacted_pages = _read_redacted_uploads(redacted_files) if redacted_files else []
 
     # Create report record first to get id
+    is_redacted = bool(redacted_pages)
     record = ReportRecord(
         member_id=member_id,
         file_name=_safe_filename(file.filename),
@@ -355,6 +369,7 @@ async def upload_report(
         file_size=size,
         source=source,
         status="extracting",
+        is_redacted=is_redacted,
     )
     db.add(record)
     await db.flush()
@@ -363,7 +378,9 @@ async def upload_report(
 
     # Save original file to disk using record.id
     ext = EXT_MAP.get(mime, ".bin")
-    file_path = UPLOAD_DIR / f"{record.id}{ext}"
+    upload_dir = _resolve_upload_dir()
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    file_path = upload_dir / f"{record.id}{ext}"
     file_path.write_bytes(content)
 
     # Build data_urls for AI extraction — never send the unredacted original
@@ -375,78 +392,89 @@ async def upload_report(
         MAX_IMAGES_PER_ROUND,
         chunk_data_urls,
         merge_extractions,
-        parse_model_json,
         prepare_for_multimodal_async,
     )
-    if redacted_pages:
-        await asyncio.to_thread(save_redacted_pages, record.id, redacted_pages)
-        data_urls = await asyncio.to_thread(load_redacted_data_urls, record.id) or []
-    else:
-        # P0-1: use async version to avoid blocking the event loop.
-        data_urls = await prepare_for_multimodal_async(content, mime)
+    try:
+        if redacted_pages:
+            await asyncio.to_thread(save_redacted_pages, record.id, redacted_pages)
+            data_urls = await asyncio.to_thread(load_redacted_data_urls, record.id) or []
+        else:
+            # P0-1: use async version to avoid blocking the event loop.
+            data_urls = await prepare_for_multimodal_async(content, mime)
 
-    # Run extraction
-    provider = model_router.get_multimodal_provider()
-    members_result = await db.execute(
-        select(FamilyMember).where(FamilyMember.is_deleted.is_(False))
-    )
-    members = members_result.scalars().all()
-    member_names = ", ".join(f"{m.name}(关系:{m.member_relation})" for m in members)
-    # Fetch existing lab report_name tabs and exam category tabs for this member
-    existing_result = await db.execute(
-        select(MetricRecord.metric_name).where(
-            MetricRecord.member_id == member_id,
-            MetricRecord.metric_name.like('lab:%') | MetricRecord.metric_name.like('exam:%'),
-        ).distinct()
-    )
-    existing_names = [r[0] for r in existing_result.all()]
-    existing_lab_reports = sorted({n.split(':', 2)[1] for n in existing_names if n.startswith('lab:') and len(n.split(':')) >= 3})
-    existing_exam_cats = sorted({n.split(':', 2)[1] for n in existing_names if n.startswith('exam:') and len(n.split(':')) >= 3})
+        # Run extraction
+        provider = model_router.get_multimodal_provider()
+        # Fetch existing lab report_name tabs and exam category tabs for this member
+        existing_result = await db.execute(
+            select(MetricRecord.metric_name).where(
+                MetricRecord.member_id == member_id,
+                MetricRecord.metric_name.like('lab:%') | MetricRecord.metric_name.like('exam:%'),
+            ).distinct()
+        )
+        existing_names = [r[0] for r in existing_result.all()]
+        existing_lab_reports = sorted({n.split(':', 2)[1] for n in existing_names if n.startswith('lab:') and len(n.split(':')) >= 3})
+        existing_exam_cats = sorted({n.split(':', 2)[1] for n in existing_names if n.startswith('exam:') and len(n.split(':')) >= 3})
 
-    tabs_hint = f"\n已有检验报告标签：{existing_lab_reports}" if existing_lab_reports else "\n已有检验报告标签：无"
-    tabs_hint += f"\n已有检查分类标签：{existing_exam_cats}" if existing_exam_cats else "\n已有检查分类标签：无"
-    tabs_hint += "\n重要：report_name 和 finding_category 必须优先复用已有标签，仅当无法匹配时才新建简短标准名。"
+        tabs_hint = f"\n已有检验报告标签：{existing_lab_reports}" if existing_lab_reports else "\n已有检验报告标签：无"
+        tabs_hint += f"\n已有检查分类标签：{existing_exam_cats}" if existing_exam_cats else "\n已有检查分类标签：无"
+        tabs_hint += "\n重要：report_name 和 finding_category 必须优先复用已有标签，仅当无法匹配时才新建简短标准名。"
 
-    prompt = EXTRACT_PROMPT + f"\n\n当前家庭成员列表：{member_names}\n当前选中的成员ID：{member_id}{tabs_hint}"
-
-    import asyncio
-
-    batches = chunk_data_urls(data_urls)
-    batch_results: list[dict] = []
-    last_err = None
-    for idx, batch in enumerate(batches):
-        page_hint = f"(第{idx * MAX_IMAGES_PER_ROUND + 1}-{idx * MAX_IMAGES_PER_ROUND + len(batch)}页)" if len(batches) > 1 else ""
-        try:
-            batch_results.append(
-                await _extract_batch(provider, prompt, batch, page_hint, record.id)
+        if is_redacted:
+            # Privacy: never leak family member names to external multimodal LLMs when redacted.
+            prompt = (
+                EXTRACT_PROMPT
+                + f"\n\n图片已做脱敏处理，patient_name 请返回 null。\n当前选中的成员ID：{member_id}{tabs_hint}"
             )
-        except Exception as e:
-            last_err = e
-            logger.error(
-                "Batch %d/%d extraction failed for report %s: %s",
-                idx + 1, len(batches), record.id, e,
+        else:
+            members_result = await db.execute(
+                select(FamilyMember).where(FamilyMember.is_deleted.is_(False))
             )
+            members = members_result.scalars().all()
+            member_names = ", ".join(f"{m.name}(关系:{m.member_relation})" for m in members)
+            prompt = EXTRACT_PROMPT + f"\n\n当前家庭成员列表：{member_names}\n当前选中的成员ID：{member_id}{tabs_hint}"
 
-    if not batch_results:
-        logger.error("Extraction failed (all batches) for report %s", record.id)
+        batches = chunk_data_urls(data_urls)
+        batch_results: list[dict] = []
+        for idx, batch in enumerate(batches):
+            page_hint = f"(第{idx * MAX_IMAGES_PER_ROUND + 1}-{idx * MAX_IMAGES_PER_ROUND + len(batch)}页)" if len(batches) > 1 else ""
+            try:
+                batch_results.append(
+                    await _extract_batch(provider, prompt, batch, page_hint, record.id)
+                )
+            except Exception as e:
+                logger.error(
+                    "Batch %d/%d extraction failed for report %s: %s",
+                    idx + 1, len(batches), record.id, e,
+                )
+
+        if not batch_results:
+            logger.error("Extraction failed (all batches) for report %s", record.id)
+            record.status = "rejected"
+            await db.flush()
+            await db.commit()
+            raise HTTPException(status_code=500, detail="AI 解析失败，请重试")
+
+        data = normalize_extraction(merge_extractions(batch_results))
+        ext = ExtractionResult(**data)
+
+        record.extraction = json.dumps(data, ensure_ascii=False)
+        record.report_type = ext.report_type[:128] if ext.report_type else None
+        record.report_date = _parse_optional_date(ext.report_date)
+        record.summary = ext.summary
+        record.patient_name = None if is_redacted else (ext.patient_name[:64] if ext.patient_name else None)
+        record.status = "pending"
+        await db.flush()
+        await db.commit()
+        await db.refresh(record)
+        return _report_to_response(record)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Unexpected error during report %s extraction: %s", record.id, e)
         record.status = "rejected"
         await db.flush()
         await db.commit()
         raise HTTPException(status_code=500, detail="AI 解析失败，请重试")
-
-    data = normalize_extraction(merge_extractions(batch_results))
-    ext = ExtractionResult(**data)
-
-    record.extraction = json.dumps(data, ensure_ascii=False)
-    record.report_type = ext.report_type
-    record.report_date = _parse_optional_date(ext.report_date)
-    record.summary = ext.summary
-    record.patient_name = ext.patient_name
-    record.status = "pending"
-    await db.flush()
-    await db.commit()
-    await db.refresh(record)
-    return _report_to_response(record)
 
 
 @router.get("/{member_id}/reports/{report_id}", response_model=ReportRecordResponse)
@@ -608,10 +636,12 @@ async def confirm_report(
     """Save confirmed extraction results to health records, update report status."""
     await _ensure_member(db, member_id)
     r = await db.execute(
-        select(ReportRecord).where(
+        select(ReportRecord)
+        .where(
             ReportRecord.id == report_id,
             ReportRecord.member_id == member_id,
         )
+        .with_for_update()
     )
     record = r.scalars().first()
     if not record:
@@ -842,16 +872,23 @@ async def delete_report(
     """Delete a report record (and its stored extraction). Does NOT delete archived health data."""
     await _ensure_member(db, member_id)
     r = await db.execute(
-        select(ReportRecord).where(
+        select(ReportRecord)
+        .where(
             ReportRecord.id == report_id,
             ReportRecord.member_id == member_id,
         )
+        .with_for_update()
     )
     record = r.scalars().first()
     if not record:
         raise HTTPException(status_code=404, detail="报告不存在")
     from app.services.file_storage import delete_redacted_pages
     delete_redacted_pages(record.id)
+    try:
+        orig_path = _resolve_file_path(record)
+        orig_path.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
     await db.delete(record)
     await db.commit()
     return {"ok": True}
@@ -867,10 +904,12 @@ async def retry_extraction(
     """Re-run AI extraction for a rejected/failed report."""
     await _ensure_member(db, member_id)
     r = await db.execute(
-        select(ReportRecord).where(
+        select(ReportRecord)
+        .where(
             ReportRecord.id == report_id,
             ReportRecord.member_id == member_id,
         )
+        .with_for_update()
     )
     record = r.scalars().first()
     if not record:
@@ -887,9 +926,15 @@ async def retry_extraction(
 
     # Prefer saved redacted pages so retries never leak the unredacted original.
     redacted_urls = await asyncio.to_thread(load_redacted_data_urls, record.id)
+    is_redacted = bool(getattr(record, "is_redacted", False)) or bool(redacted_urls)
     if redacted_urls:
         content = None
         data_urls = redacted_urls
+    elif getattr(record, "is_redacted", False):
+        raise HTTPException(
+            status_code=409,
+            detail="脱敏图片已缺失，为保护隐私拒绝发送原件，请重新上传并打码",
+        )
     else:
         try:
             file_path = _resolve_file_path(record)
@@ -902,86 +947,75 @@ async def retry_extraction(
     await db.flush()
     await db.commit()  # P0-2: commit before long extraction
 
-    if content is not None:
-        data_urls = await prepare_for_multimodal_async(content, record.file_type)
+    try:
+        if content is not None:
+            data_urls = await prepare_for_multimodal_async(content, record.file_type)
 
-    provider = model_router.get_multimodal_provider()
-    members_result = await db.execute(
-        select(FamilyMember).where(FamilyMember.is_deleted.is_(False))
-    )
-    members = members_result.scalars().all()
-    member_names = ", ".join(f"{m.name}(关系:{m.member_relation})" for m in members)
-    existing_result = await db.execute(
-        select(MetricRecord.metric_name).where(
-            MetricRecord.member_id == member_id,
-            MetricRecord.metric_name.like('lab:%') | MetricRecord.metric_name.like('exam:%'),
-        ).distinct()
-    )
-    existing_names = [r2[0] for r2 in existing_result.all()]
-    existing_lab_reports = sorted({n.split(':', 2)[1] for n in existing_names if n.startswith('lab:') and len(n.split(':')) >= 3})
-    existing_exam_cats = sorted({n.split(':', 2)[1] for n in existing_names if n.startswith('exam:') and len(n.split(':')) >= 3})
-    tabs_hint = f"\n已有检验报告标签：{existing_lab_reports}" if existing_lab_reports else "\n已有检验报告标签：无"
-    tabs_hint += f"\n已有检查分类标签：{existing_exam_cats}" if existing_exam_cats else "\n已有检查分类标签：无"
-    tabs_hint += "\n重要：report_name 和 finding_category 必须优先复用已有标签，仅当无法匹配时才新建简短标准名。"
-    prompt = EXTRACT_PROMPT + f"\n\n当前家庭成员列表：{member_names}\n当前选中的成员ID：{member_id}{tabs_hint}"
-    user_content2: list[dict] = [{"type": "text", "text": "请解析这份健康报告并提取结构化数据"}]
-    for url in data_urls:
-        user_content2.append({"type": "image_url", "image_url": {"url": url}})
-    messages = [
-        Message(role="system", content=prompt),
-        Message(role="user", content=user_content2),
-    ]
-
-    import asyncio
-
-    # Use the same page chunking as upload. Sending every page in one request
-    # exceeded the multimodal model's per-request image limit, so retrying a
-    # multi-page PDF always failed with a provider error.
-    from app.services.image_utils import MAX_IMAGES_PER_ROUND, chunk_data_urls, merge_extractions
-
-    batches = chunk_data_urls(data_urls)
-    batch_results: list[dict] = []
-    last_err = None
-    for idx, batch in enumerate(batches):
-        page_hint = (
-            f"(第{idx * MAX_IMAGES_PER_ROUND + 1}-{idx * MAX_IMAGES_PER_ROUND + len(batch)}页)"
-            if len(batches) > 1 else ""
+        provider = model_router.get_multimodal_provider()
+        existing_result = await db.execute(
+            select(MetricRecord.metric_name).where(
+                MetricRecord.member_id == member_id,
+                MetricRecord.metric_name.like('lab:%') | MetricRecord.metric_name.like('exam:%'),
+            ).distinct()
         )
-        for attempt in range(3):
+        existing_names = [r2[0] for r2 in existing_result.all()]
+        existing_lab_reports = sorted({n.split(':', 2)[1] for n in existing_names if n.startswith('lab:') and len(n.split(':')) >= 3})
+        existing_exam_cats = sorted({n.split(':', 2)[1] for n in existing_names if n.startswith('exam:') and len(n.split(':')) >= 3})
+        tabs_hint = f"\n已有检验报告标签：{existing_lab_reports}" if existing_lab_reports else "\n已有检验报告标签：无"
+        tabs_hint += f"\n已有检查分类标签：{existing_exam_cats}" if existing_exam_cats else "\n已有检查分类标签：无"
+        tabs_hint += "\n重要：report_name 和 finding_category 必须优先复用已有标签，仅当无法匹配时才新建简短标准名。"
+
+        if is_redacted:
+            prompt = (
+                EXTRACT_PROMPT
+                + f"\n\n图片已做脱敏处理，patient_name 请返回 null。\n当前选中的成员ID：{member_id}{tabs_hint}"
+            )
+        else:
+            members_result = await db.execute(
+                select(FamilyMember).where(FamilyMember.is_deleted.is_(False))
+            )
+            members = members_result.scalars().all()
+            member_names = ", ".join(f"{m.name}(关系:{m.member_relation})" for m in members)
+            prompt = EXTRACT_PROMPT + f"\n\n当前家庭成员列表：{member_names}\n当前选中的成员ID：{member_id}{tabs_hint}"
+
+        from app.services.image_utils import MAX_IMAGES_PER_ROUND, chunk_data_urls, merge_extractions
+
+        batches = chunk_data_urls(data_urls)
+        batch_results: list[dict] = []
+        for idx, batch in enumerate(batches):
+            page_hint = (
+                f"(第{idx * MAX_IMAGES_PER_ROUND + 1}-{idx * MAX_IMAGES_PER_ROUND + len(batch)}页)"
+                if len(batches) > 1 else ""
+            )
             try:
                 batch_results.append(await _extract_batch(provider, prompt, batch, page_hint, record.id))
-                break
             except Exception as e:
-                last_err = e
                 logger.warning(
-                    "Retry extraction batch %d/%d attempt %d failed for report %s: %s",
-                    idx + 1, len(batches), attempt + 1, record.id, e,
+                    "Retry extraction batch %d/%d failed for report %s: %s",
+                    idx + 1, len(batches), record.id, e,
                 )
-                if attempt < 2:
-                    await asyncio.sleep(2)
 
-    if not batch_results:
-        logger.error("Retry extraction failed after 3 attempts for report %s", record.id)
-        record.status = "rejected"
-        await db.flush()
-        await db.commit()
-        return _report_to_response(record)
+        if not batch_results:
+            logger.error("Retry extraction failed for report %s", record.id)
+            record.status = "rejected"
+            await db.flush()
+            await db.commit()
+            return _report_to_response(record)
 
-    data = normalize_extraction(merge_extractions(batch_results))
-    try:
+        data = normalize_extraction(merge_extractions(batch_results))
         ext = ExtractionResult(**data)
     except Exception as e:  # noqa: BLE001
-        logger.error("Retry extraction produced invalid shape for report %s: %s", record.id, e)
+        logger.error("Retry extraction failed for report %s: %s", record.id, e)
         record.status = "rejected"
         await db.flush()
         await db.commit()
         return _report_to_response(record)
 
     record.extraction = json.dumps(data, ensure_ascii=False)
-    record.report_type = ext.report_type
+    record.report_type = ext.report_type[:128] if ext.report_type else None
     record.report_date = _parse_optional_date(ext.report_date)
     record.summary = ext.summary
-    record.patient_name = ext.patient_name
+    record.patient_name = None if is_redacted else (ext.patient_name[:64] if ext.patient_name else None)
     record.status = "pending"
     await db.flush()
     await db.commit()
@@ -998,10 +1032,12 @@ async def cancel_report(
     """Cancel a pending report."""
     await _ensure_member(db, member_id)
     r = await db.execute(
-        select(ReportRecord).where(
+        select(ReportRecord)
+        .where(
             ReportRecord.id == report_id,
             ReportRecord.member_id == member_id,
         )
+        .with_for_update()
     )
     record = r.scalars().first()
     if not record:
@@ -1040,7 +1076,8 @@ async def rebuild_embeddings(
             continue
         try:
             extraction_data = json.loads(record.confirmed_extraction)
-            chunk = await generate_and_store_embedding(db, member_id, record, extraction_data)
+            async with db.begin_nested():
+                chunk = await generate_and_store_embedding(db, member_id, record, extraction_data)
             if chunk:
                 success += 1
             else:

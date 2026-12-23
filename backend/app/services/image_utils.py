@@ -51,7 +51,7 @@ def _compress_image_bytes(raw: bytes, mime: str) -> bytes:
         return raw
 
     img = Image.open(io.BytesIO(raw))
-    if img.mode in ("RGBA", "P", "LA"):
+    if img.mode != "RGB":
         img = img.convert("RGB")
 
     w, h = img.size
@@ -81,14 +81,13 @@ def _pdf_to_images(raw: bytes) -> list[bytes]:
         raise RuntimeError("PyMuPDF not installed, cannot process PDF")
 
     images: list[bytes] = []
-    doc = fitz.open(stream=raw, filetype="pdf")
-    for page in doc:
-        mat = fitz.Matrix(2, 2)
-        pix = page.get_pixmap(matrix=mat)
-        png_bytes = pix.tobytes("png")
-        compressed = _compress_image_bytes(png_bytes, "image/png")
-        images.append(compressed)
-    doc.close()
+    with fitz.open(stream=raw, filetype="pdf") as doc:
+        for page in doc:
+            mat = fitz.Matrix(2, 2)
+            pix = page.get_pixmap(matrix=mat)
+            png_bytes = pix.tobytes("png")
+            compressed = _compress_image_bytes(png_bytes, "image/png")
+            images.append(compressed)
     return images
 
 
@@ -161,8 +160,8 @@ def chunk_data_urls(urls: list[str], batch_size: int = MAX_IMAGES_PER_ROUND) -> 
     return [urls[i : i + batch_size] for i in range(0, len(urls), batch_size)]
 
 
-def _dedupe(items: list, key_field: str | None = None) -> list:
-    """Deduplicate list of dicts by a key field (or full content if key_field is None)."""
+def _dedupe(items: list, key_field: str | tuple[str, ...] | None = None) -> list:
+    """Deduplicate list of dicts by a key field or composite tuple of fields."""
     if not key_field:
         # Fall back to full-content dedupe
         seen = set()
@@ -178,14 +177,15 @@ def _dedupe(items: list, key_field: str | None = None) -> list:
             out.append(it)
         return out
 
-    # Dedupe by key_field, keep first occurrence (reduce step will handle merging)
+    # Dedupe by key_field(s), keep first occurrence (reduce step will handle merging)
+    fields = (key_field,) if isinstance(key_field, str) else key_field
     seen_keys = set()
     out = []
     for it in items:
-        if not isinstance(it, dict) or key_field not in it:
+        if not isinstance(it, dict) or not any(f in it for f in fields):
             out.append(it)
             continue
-        k = str(it[key_field])
+        k = tuple(str(it.get(f, "")) for f in fields)
         if k in seen_keys:
             continue
         seen_keys.add(k)
@@ -206,13 +206,13 @@ def merge_extractions(batches: list[dict]) -> dict:
         return batches[0]
 
     merged: dict = {}
-    # list fields: concat + dedupe by key field
-    _KEY_FIELDS = {
-        "metrics": "metric_name",
+    # list fields: concat + dedupe by composite key where needed
+    _KEY_FIELDS: dict[str, str | tuple[str, ...]] = {
+        "metrics": ("metric_name", "value"),
         "diagnoses": "disease_name",
         "medications": "drug_name",
-        "lab_tests": "test_name",
-        "exam_findings": "finding_desc",
+        "lab_tests": ("report_name", "test_name"),
+        "exam_findings": ("finding_category", "finding_desc"),
     }
     for field in _LIST_FIELDS:
         items = []

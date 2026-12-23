@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -31,7 +32,7 @@ class Settings(BaseSettings):
     # App
     APP_HOST: str = "0.0.0.0"
     APP_PORT: int = 8000
-    APP_DEBUG: bool = True
+    APP_DEBUG: bool = False
     CORS_ORIGINS: str = "http://localhost:5173"
 
     # Auth (P0-3): 留空 = 本地开放模式；非空 = 要求 Authorization: Bearer <token>
@@ -84,16 +85,20 @@ class Settings(BaseSettings):
 
     @property
     def DATABASE_URL(self) -> str:
+        user = quote_plus(self.POSTGRES_USER)
+        pw = quote_plus(self.POSTGRES_PASSWORD)
         return (
-            f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+            f"postgresql+asyncpg://{user}:{pw}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
 
     @property
     def SYNC_DATABASE_URL(self) -> str:
         """Sync URL used by Alembic migrations."""
+        user = quote_plus(self.POSTGRES_USER)
+        pw = quote_plus(self.POSTGRES_PASSWORD)
         return (
-            f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+            f"postgresql://{user}:{pw}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
 
